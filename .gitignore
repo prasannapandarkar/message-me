@@ -1,0 +1,14 @@
+node_modules/
+backend/.m2/
+.netlify/
+*.tsbuildinfo
+firebase/.emulators/
+frontend/dist/
+backend/target/
+.env
+.env.*
+!.env.example
+*.log
+.idea/
+.vscode/
+.DS_Store

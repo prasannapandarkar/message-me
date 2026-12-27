@@ -1,0 +1,170 @@
+import type { User } from 'firebase/auth'
+import {
+  collection, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp,
+  setDoc, Timestamp, where, writeBatch, type Unsubscribe,
+} from 'firebase/firestore'
+import { firestore } from './firebase'
+import { getDevice, listDevices, localDevice, publicDevice } from './devices'
+import { openMessage, sealMessage } from './sealed'
+
+export type Profile = { uid: string; email: string; displayName: string }
+export type Chat = {
+  id: string
+  participants: string[]
+  lastMessageAt: Timestamp | null
+  lastMessage: { messageId: string; senderId: string; text?: string } | null
+}
+export type ChatMessage = {
+  id: string; senderId: string; text: string; createdAt: Timestamp | null
+  security: 'verified' | 'first-use' | 'unverified' | 'legacy' | 'unavailable'
+}
+type StoredMessage = { senderId: string; senderDeviceId?: string; version?: number; sealed?: string; text?: string; createdAt: Timestamp | null }
+
+export async function registerProfile(user: User, refreshToken = false): Promise<Profile> {
+  if (!user.email || !user.emailVerified) throw new Error('A verified Google email is required.')
+  const token = await user.getIdTokenResult(refreshToken)
+  if (token.claims.aud !== firestore.app.options.projectId) {
+    throw new Error('Your sign-in and Firestore belong to different Firebase projects. Check the frontend configuration.')
+  }
+  if (token.signInProvider !== 'google.com' || token.claims.email_verified !== true) {
+    throw new Error('Sign out and sign in with a verified Google account to set up your profile.')
+  }
+  const existing = await getDoc(doc(firestore, 'users', user.uid))
+  const savedName = existing.exists() ? existing.data().displayName as string : ''
+  const profile: Profile = {
+    uid: user.uid,
+    email: user.email.toLowerCase(),
+    displayName: (savedName?.trim() || user.displayName?.trim() || user.email.split('@')[0]).slice(0, 80),
+  }
+  try {
+    await setDoc(doc(firestore, 'users', user.uid), profile)
+  } catch (error) {
+    throw profileWriteError('user profile', error)
+  }
+  try {
+    await setDoc(doc(firestore, 'directory', profile.email), profile)
+  } catch (error) {
+    throw profileWriteError('email directory', error)
+  }
+  return profile
+}
+
+export async function saveProfile(profile: Profile, displayName: string): Promise<Profile> {
+  const name = displayName.trim()
+  if (!name || name.length > 80) throw new Error('Enter a name between 1 and 80 characters.')
+  const updated = { ...profile, displayName: name }
+  const batch = writeBatch(firestore)
+  batch.set(doc(firestore, 'users', profile.uid), updated)
+  batch.set(doc(firestore, 'directory', profile.email), updated)
+  await batch.commit()
+  return updated
+}
+
+function profileWriteError(stage: string, error: unknown): Error {
+  const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : 'unknown'
+  return new Error(`Firestore rejected the ${stage} write (${code}). Check the deployed rules, then retry.`)
+}
+
+export async function findByEmail(email: string): Promise<Profile | null> {
+  const normalized = email.trim().toLowerCase()
+  if (!/^[^\s/@]+@[^\s/@]+\.[^\s/@]+$/.test(normalized)) throw new Error('Enter a valid email address.')
+  const result = await getDoc(doc(firestore, 'directory', normalized))
+  return result.exists() ? result.data() as Profile : null
+}
+
+export function watchProfile(uid: string, next: (profile: Profile) => void, fail: (error: Error) => void): Unsubscribe {
+  return onSnapshot(doc(firestore, 'users', uid), (result) => {
+    if (result.exists()) next(result.data() as Profile)
+  }, fail)
+}
+
+export async function openChat(uid: string, otherUid: string): Promise<string> {
+  if (uid === otherUid) throw new Error('Choose another account to start a chat.')
+  const participants = [uid, otherUid].sort()
+  const id = participants.join(':')
+  const ref = doc(firestore, 'chats', id)
+  const existing = await getDoc(ref)
+  if (!existing.exists()) {
+    try {
+      await setDoc(ref, {
+        participants, createdAt: serverTimestamp(), lastMessageAt: serverTimestamp(), lastMessage: null,
+      })
+    } catch (error) {
+      // Another tab or the other participant may have created the chat concurrently.
+      if (!(await getDoc(ref)).exists()) throw error
+    }
+  }
+  return id
+}
+
+export function watchChats(uid: string, next: (chats: Chat[]) => void, fail: (error: Error) => void): Unsubscribe {
+  const q = query(collection(firestore, 'chats'), where('participants', 'array-contains', uid), limit(100))
+  return onSnapshot(q, (snapshot) => {
+    const chats = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as Chat)
+    chats.sort((a, b) => (b.lastMessageAt?.toMillis() ?? 0) - (a.lastMessageAt?.toMillis() ?? 0))
+    next(chats)
+  }, fail)
+}
+
+export function watchMessages(chatId: string, uid: string, next: (messages: ChatMessage[]) => void, fail: (error: Error) => void): Unsubscribe {
+  const q = query(collection(firestore, 'chats', chatId, 'messages'), orderBy('createdAt', 'desc'), limit(100))
+  let generation = 0
+  let active = true
+  const senderKeys = new Map<string, ReturnType<typeof getDevice>>()
+  const unsubscribe = onSnapshot(q, (snapshot) => {
+    const currentGeneration = ++generation
+    void (async () => {
+      const local = await localDevice(uid)
+      const current = publicDevice(local)
+      const messages = await Promise.all(snapshot.docs.map(async (item): Promise<ChatMessage> => {
+        const data = item.data() as StoredMessage
+        const base = { id: item.id, senderId: data.senderId, createdAt: data.createdAt }
+        if (data.version !== 2 || !data.sealed || !data.senderDeviceId) {
+          return { ...base, text: data.text ?? 'Message unavailable.', security: 'legacy' }
+        }
+        try {
+          const key = `${data.senderId}:${data.senderDeviceId}`
+          let sender = senderKeys.get(key)
+          if (!sender) {
+            sender = getDevice(data.senderId, data.senderDeviceId, current)
+            senderKeys.set(key, sender)
+          }
+          const device = await sender
+          const text = await openMessage(data.sealed, {
+            chatId, messageId: item.id, senderId: data.senderId, senderDeviceId: data.senderDeviceId,
+          }, device, local)
+          return { ...base, text, security: device.verified ? 'verified' : device.trusted ? 'first-use' : 'unverified' }
+        } catch {
+          return { ...base, text: 'Encrypted message unavailable on this device.', security: 'unavailable' }
+        }
+      }))
+      if (active && currentGeneration === generation) next(messages.reverse())
+    })().catch((error: Error) => { if (active) fail(error) })
+  }, fail)
+  return () => { active = false; unsubscribe() }
+}
+
+export async function sendMessage(chatId: string, uid: string, participants: string[], text: string): Promise<void> {
+  const body = text.trim()
+  if (!body || body.length > 4000) throw new Error('Messages must contain 1–4,000 characters.')
+  const chat = doc(firestore, 'chats', chatId)
+  const message = doc(collection(chat, 'messages'))
+  const local = await localDevice(uid)
+  const current = publicDevice(local)
+  const devicesByUser = await Promise.all(participants.map((participant) => listDevices(participant, current)))
+  if (devicesByUser.some((devices) => devices.length === 0)) throw new Error('A participant has no active encryption device yet.')
+  const devices = devicesByUser.flat()
+  if (!devices.some((device) => device.uid === uid && device.id === local.id)) throw new Error('This device is no longer active.')
+  if (devices.some((device) => !device.trusted)) throw new Error('Verify new or additional devices in the chat’s security panel before sending.')
+  const sealed = await sealMessage(body, {
+    chatId, messageId: message.id, senderId: uid, senderDeviceId: local.id,
+  }, local.keys, devices)
+  if (sealed.length > 100000) throw new Error('The encrypted message exceeds the size limit.')
+  const batch = writeBatch(firestore)
+  batch.set(message, { version: 2, senderId: uid, senderDeviceId: local.id, sealed, createdAt: serverTimestamp() })
+  batch.update(chat, {
+    lastMessageAt: serverTimestamp(),
+    lastMessage: { messageId: message.id, senderId: uid },
+  })
+  await batch.commit()
+}

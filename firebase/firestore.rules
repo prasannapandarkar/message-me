@@ -1,0 +1,157 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function googleUser() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email is string;
+    }
+    function validProfile(data) {
+      return googleUser()
+        && data.keys().hasOnly(['uid', 'email', 'displayName'])
+        && data.keys().hasAll(['uid', 'email', 'displayName'])
+        && data.uid == request.auth.uid
+        && data.email == request.auth.token.email.lower()
+        && data.displayName is string
+        && data.displayName.size() > 0 && data.displayName.size() <= 80;
+    }
+    function participant(chatId) {
+      return googleUser()
+        && exists(/databases/$(database)/documents/chats/$(chatId))
+        && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+    }
+    function validSummary(chatId, summary) {
+      return summary is map
+        && summary.keys().hasOnly(['messageId', 'senderId'])
+        && summary.keys().hasAll(['messageId', 'senderId'])
+        && summary.messageId is string
+        && summary.messageId.matches('^[A-Za-z0-9]{20}$')
+        && summary.senderId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/chats/$(chatId)/messages/$(summary.messageId)).data.senderId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/chats/$(chatId)/messages/$(summary.messageId)).data.version == 2
+        && getAfter(/databases/$(database)/documents/chats/$(chatId)/messages/$(summary.messageId)).data.createdAt == request.time;
+    }
+
+    match /users/{uid} {
+      allow get: if googleUser();
+      allow list: if false;
+      allow create, update: if uid == request.auth.uid && validProfile(request.resource.data);
+      allow delete: if false;
+      match /chatReads/{chatId} {
+        allow get: if googleUser() && (request.auth.uid == uid || (participant(chatId)
+          && uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants));
+        allow create, update: if googleUser() && request.auth.uid == uid && participant(chatId)
+          && request.resource.data.keys().hasOnly(['lastReadAt', 'lastReadId'])
+          && request.resource.data.keys().hasAll(['lastReadAt', 'lastReadId'])
+          && request.resource.data.lastReadAt is timestamp
+          && request.resource.data.lastReadId is string
+          && request.resource.data.lastReadId.matches('^[A-Za-z0-9]{20}$')
+          && get(/databases/$(database)/documents/chats/$(chatId)/messages/$(request.resource.data.lastReadId)).data.createdAt == request.resource.data.lastReadAt
+          && request.resource.data.lastReadAt <= request.time
+          && (!exists(/databases/$(database)/documents/users/$(uid)/chatReads/$(chatId))
+            || request.resource.data.lastReadAt >= resource.data.lastReadAt);
+        allow list, delete: if false;
+      }
+      match /chatDeliveries/{chatId} {
+        allow get: if googleUser() && (request.auth.uid == uid || (participant(chatId)
+          && uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants));
+        allow create, update: if googleUser() && request.auth.uid == uid && participant(chatId)
+          && request.resource.data.keys().hasOnly(['lastDeliveredAt', 'lastDeliveredId'])
+          && request.resource.data.keys().hasAll(['lastDeliveredAt', 'lastDeliveredId'])
+          && request.resource.data.lastDeliveredAt is timestamp
+          && request.resource.data.lastDeliveredId is string
+          && request.resource.data.lastDeliveredId.matches('^[A-Za-z0-9]{20}$')
+          && get(/databases/$(database)/documents/chats/$(chatId)/messages/$(request.resource.data.lastDeliveredId)).data.createdAt == request.resource.data.lastDeliveredAt
+          && get(/databases/$(database)/documents/chats/$(chatId)/messages/$(request.resource.data.lastDeliveredId)).data.senderId != uid
+          && request.resource.data.lastDeliveredAt <= request.time
+          && (!exists(/databases/$(database)/documents/users/$(uid)/chatDeliveries/$(chatId))
+            || request.resource.data.lastDeliveredAt >= resource.data.lastDeliveredAt);
+        allow list, delete: if false;
+      }
+      match /devices/{deviceId} {
+        allow get: if googleUser();
+        allow list: if googleUser() && request.query.limit != null && request.query.limit <= 11;
+        allow create: if googleUser() && request.auth.uid == uid
+          && deviceId.matches('^[a-f0-9]{32}$')
+          && request.resource.data.keys().hasOnly(['encryptionPublic', 'signingPublic', 'active', 'createdAt'])
+          && request.resource.data.keys().hasAll(['encryptionPublic', 'signingPublic', 'active', 'createdAt'])
+          && request.resource.data.encryptionPublic is string
+          && request.resource.data.encryptionPublic.size() >= 100 && request.resource.data.encryptionPublic.size() <= 200
+          && request.resource.data.signingPublic is string
+          && request.resource.data.signingPublic.size() >= 100 && request.resource.data.signingPublic.size() <= 200
+          && request.resource.data.active == true
+          && request.resource.data.createdAt == request.time;
+        allow update: if googleUser() && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active'])
+          && resource.data.active == true && request.resource.data.active == false;
+        allow delete: if false;
+      }
+    }
+    match /directory/{email} {
+      allow get: if googleUser();
+      allow list: if false;
+      allow create, update: if validProfile(request.resource.data)
+        && email == request.auth.token.email.lower()
+        && (!exists(/databases/$(database)/documents/directory/$(email))
+          || resource.data.uid == request.auth.uid);
+      allow delete: if false;
+    }
+    match /chats/{chatId} {
+      allow get: if googleUser() && (!exists(/databases/$(database)/documents/chats/$(chatId)) || participant(chatId));
+      allow list: if googleUser() && request.auth.uid in resource.data.participants
+        && request.query.limit != null && request.query.limit <= 100;
+      allow create: if googleUser()
+        && request.resource.data.keys().hasOnly(['participants', 'createdAt', 'lastMessageAt', 'lastMessage'])
+        && request.resource.data.keys().hasAll(['participants', 'createdAt', 'lastMessageAt', 'lastMessage'])
+        && request.resource.data.participants is list
+        && request.resource.data.participants.size() == 2
+        && request.resource.data.participants[0] != request.resource.data.participants[1]
+        && request.auth.uid in request.resource.data.participants
+        && chatId == request.resource.data.participants[0] + ':' + request.resource.data.participants[1]
+        && exists(/databases/$(database)/documents/users/$(request.resource.data.participants[0]))
+        && exists(/databases/$(database)/documents/users/$(request.resource.data.participants[1]))
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.lastMessageAt == request.time
+        && request.resource.data.lastMessage == null;
+      allow update: if participant(chatId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessage', 'lastMessageAt'])
+        && request.resource.data.lastMessageAt == request.time
+        && validSummary(chatId, request.resource.data.lastMessage);
+      allow delete: if false;
+      match /typing/{uid} {
+        allow get: if participant(chatId);
+        allow list: if false;
+        allow create, update: if participant(chatId) && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['updatedAt'])
+          && request.resource.data.keys().hasAll(['updatedAt'])
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if participant(chatId) && request.auth.uid == uid;
+      }
+
+      match /messages/{messageId} {
+        allow get: if participant(chatId);
+        allow list: if participant(chatId) && request.query.limit != null && request.query.limit <= 100;
+        allow create: if participant(chatId)
+          && messageId.matches('^[A-Za-z0-9]{20}$')
+          && request.resource.data.keys().hasOnly(['version', 'senderId', 'senderDeviceId', 'sealed', 'createdAt'])
+          && request.resource.data.keys().hasAll(['version', 'senderId', 'senderDeviceId', 'sealed', 'createdAt'])
+          && request.resource.data.version == 2
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.senderDeviceId is string
+          && request.resource.data.senderDeviceId.matches('^[a-f0-9]{32}$')
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)/devices/$(request.resource.data.senderDeviceId)).data.active == true
+          && request.resource.data.sealed is string
+          && request.resource.data.sealed.size() <= 100000
+          && request.resource.data.sealed.matches('^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$')
+          && request.resource.data.createdAt == request.time
+          && getAfter(/databases/$(database)/documents/chats/$(chatId)).data.lastMessage.messageId == messageId
+          && getAfter(/databases/$(database)/documents/chats/$(chatId)).data.lastMessageAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
