@@ -56,6 +56,7 @@ export default function App() {
   const [mobileChat, setMobileChat] = useState(false)
   const [localPublic, setLocalPublic] = useState<PublicDevice | null>(null)
   const [securityOpen, setSecurityOpen] = useState(false)
+  const [chatMenuOpen, setChatMenuOpen] = useState(false)
   const [devices, setDevices] = useState<DeviceInfo[]>([])
   const [deviceRevision, setDeviceRevision] = useState(0)
   const [trustRevision, setTrustRevision] = useState(0)
@@ -585,11 +586,37 @@ export default function App() {
           <button className="back-button text-button" onClick={() => setMobileChat(false)}>Back</button>
           <Avatar name={other?.displayName ?? 'Chat'} />
           <div className="account-info"><strong>{other?.displayName ?? 'Conversation'}</strong><span>{other?.email ?? 'Private chat'}</span></div>
-          <button className="text-button" onClick={() => setSecurityOpen((value) => !value)}>
-            {securityOpen ? 'Hide security' : 'Security details'}
-          </button>
-          <button className="text-button" onClick={() => removeChat(false)}>Clear chat</button>
-          <button className="text-button" onClick={() => removeChat(true)}>Delete chat</button>
+          <div className="chat-actions-menu">
+            <button
+              type="button"
+              className="chat-menu-trigger"
+              aria-label="Chat options"
+              aria-haspopup="menu"
+              aria-expanded={chatMenuOpen}
+              title="Chat options"
+              onClick={() => setChatMenuOpen((value) => !value)}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.7" fill="currentColor" /><circle cx="12" cy="12" r="1.7" fill="currentColor" /><circle cx="19" cy="12" r="1.7" fill="currentColor" /></svg>
+            </button>
+            {chatMenuOpen && <>
+              <button className="chat-menu-backdrop" aria-label="Close chat options" onClick={() => setChatMenuOpen(false)} />
+              <div className="chat-menu-dropdown" role="menu">
+                <button role="menuitem" onClick={() => { setSecurityOpen((value) => !value); setChatMenuOpen(false) }}>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></svg>
+                  <span>{securityOpen ? 'Hide security details' : 'Security details'}</span>
+                </button>
+                <div className="chat-menu-divider" />
+                <button role="menuitem" onClick={() => { setChatMenuOpen(false); removeChat(false) }}>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m-9 0 1 13h10l1-13M10 11v5m4-5v5" /></svg>
+                  <span>Clear chat</span>
+                </button>
+                <button role="menuitem" className="danger" onClick={() => { setChatMenuOpen(false); removeChat(true) }}>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m-9 0 1 13h10l1-13M10 11v5m4-5v5" /></svg>
+                  <span>Delete chat</span>
+                </button>
+              </div>
+            </>}
+          </div>
         </header>
         {securityOpen && <section className="security-panel">
           <h2>Verify device safety codes</h2>
