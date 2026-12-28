@@ -603,6 +603,7 @@ export default function App() {
     </Modal>}
     {dialog === 'about' && <Modal title="About Message Me" onClose={() => setDialog(null)}>
       <p className="dialog-copy">Message Me is a Google sign-in chat app with experimental encrypted messaging. Device safety codes are available in Security details.</p>
+      <p className="developer-credit">Designed &amp; developed by <strong>Prasanna Pandarkar</strong>.</p>
     </Modal>}
   </div>
 }
