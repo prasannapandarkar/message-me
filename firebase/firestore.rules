@@ -139,6 +139,22 @@ service cloud.firestore {
         allow delete: if participant(chatId) && request.auth.uid == uid;
       }
 
+      match /attachments/{messageId} {
+        allow get: if participant(chatId);
+        allow list, update: if false;
+        // Created only together with its message, by the same sender.
+        allow create: if participant(chatId)
+          && request.resource.data.keys().hasOnly(['senderId', 'data', 'createdAt'])
+          && request.resource.data.keys().hasAll(['senderId', 'data', 'createdAt'])
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.data is bytes
+          && request.resource.data.data.size() <= 700000
+          && request.resource.data.createdAt == request.time
+          && getAfter(/databases/$(database)/documents/chats/$(chatId)/messages/$(messageId)).data.senderId == request.auth.uid
+          && getAfter(/databases/$(database)/documents/chats/$(chatId)/messages/$(messageId)).data.createdAt == request.time;
+        allow delete: if participant(chatId) && (resource == null || resource.data.senderId == request.auth.uid);
+      }
+
       match /messages/{messageId} {
         allow get: if participant(chatId);
         allow list: if participant(chatId) && request.query.limit != null && request.query.limit <= 100;

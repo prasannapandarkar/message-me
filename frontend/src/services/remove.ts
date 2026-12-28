@@ -1,4 +1,4 @@
-import { deleteDoc, doc, onSnapshot, serverTimestamp, setDoc, Timestamp, updateDoc, type Unsubscribe } from 'firebase/firestore'
+import { doc, onSnapshot, serverTimestamp, setDoc, Timestamp, updateDoc, writeBatch, type Unsubscribe } from 'firebase/firestore'
 import { firestore } from './firebase'
 
 // Per-user marker: messages up to clearedAt are hidden for this user only.
@@ -21,7 +21,11 @@ export function showChat(uid: string, chatId: string): Promise<void> {
 }
 
 export function deleteMessage(chatId: string, messageId: string): Promise<void> {
-  return deleteDoc(doc(firestore, 'chats', chatId, 'messages', messageId))
+  // The attachment, if there is one, shares the message ID.
+  const batch = writeBatch(firestore)
+  batch.delete(doc(firestore, 'chats', chatId, 'messages', messageId))
+  batch.delete(doc(firestore, 'chats', chatId, 'attachments', messageId))
+  return batch.commit()
 }
 
 export function isCleared(at: Timestamp | null, clear: ChatClear | null | undefined): boolean {

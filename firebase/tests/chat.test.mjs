@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing'
-import { collection, deleteDoc, doc, getDoc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore'
+import { Bytes, collection, deleteDoc, doc, getDoc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore'
 
 let env
 before(async () => {
@@ -114,4 +114,34 @@ test('users can delete their own messages and clear chats only for themselves', 
   await assertFails(deleteDoc(message(outsider)))
   await assertFails(deleteDoc(doc(alice, 'chats', 'alice:bob')))
   await assertSucceeds(deleteDoc(message(alice)))
+})
+
+test('images are stored only with their message and removed only by the sender', async () => {
+  const alice = account('alice')
+  const bob = account('bob')
+  const outsider = account('outsider')
+  const id = 'IMAGEIMAGEIMAGE12345'
+  const file = (db) => doc(db, 'chats', 'alice:bob', 'attachments', id)
+  const message = (db) => doc(db, 'chats', 'alice:bob', 'messages', id)
+  const payload = (size) => ({ senderId: 'alice', data: Bytes.fromUint8Array(new Uint8Array(size)), createdAt: serverTimestamp() })
+  const sendImage = (size) => {
+    const batch = writeBatch(alice)
+    batch.set(message(alice), { version: 2, senderId: 'alice', senderDeviceId: 'a'.repeat(32), sealed: 'abc.def.ghi', createdAt: serverTimestamp() })
+    batch.set(file(alice), payload(size))
+    batch.update(doc(alice, 'chats', 'alice:bob'), { lastMessageAt: serverTimestamp(), lastMessage: { messageId: id, senderId: 'alice' } })
+    return batch.commit()
+  }
+
+  await assertFails(setDoc(file(alice), payload(10)))
+  await assertFails(sendImage(700001))
+  await assertSucceeds(sendImage(700000))
+  await assertSucceeds(getDoc(file(bob)))
+  await assertFails(getDoc(file(outsider)))
+  await assertFails(deleteDoc(file(bob)))
+  const removal = writeBatch(alice)
+  removal.delete(message(alice))
+  removal.delete(file(alice))
+  await assertSucceeds(removal.commit())
+  // Deleting a text message also sends a delete for an attachment that does not exist.
+  await assertSucceeds(deleteDoc(doc(alice, 'chats', 'alice:bob', 'attachments', 'NOATTACHMENT12345678')))
 })

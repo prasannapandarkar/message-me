@@ -1,11 +1,12 @@
 import type { User } from 'firebase/auth'
 import {
-  collection, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp,
+  Bytes, collection, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp,
   setDoc, Timestamp, where, writeBatch, type Unsubscribe,
 } from 'firebase/firestore'
 import { firestore } from './firebase'
 import { getDevice, listDevices, localDevice, publicDevice } from './devices'
 import { openMessage, sealMessage } from './sealed'
+import { decryptAttachment, encryptAttachment, imageBody, parseImageBody, type ImageKey } from './attachment'
 
 export type Profile = { uid: string; email: string; displayName: string }
 export type Chat = {
@@ -16,6 +17,7 @@ export type Chat = {
 }
 export type ChatMessage = {
   id: string; senderId: string; text: string; createdAt: Timestamp | null
+  image?: ImageKey
   security: 'verified' | 'first-use' | 'unverified' | 'legacy' | 'unavailable'
 }
 type StoredMessage = { senderId: string; senderDeviceId?: string; version?: number; sealed?: string; text?: string; createdAt: Timestamp | null }
@@ -133,7 +135,8 @@ export function watchMessages(chatId: string, uid: string, next: (messages: Chat
           const text = await openMessage(data.sealed, {
             chatId, messageId: item.id, senderId: data.senderId, senderDeviceId: data.senderDeviceId,
           }, device, local)
-          return { ...base, text, security: device.verified ? 'verified' : device.trusted ? 'first-use' : 'unverified' }
+          const image = parseImageBody(text)
+          return { ...base, text: image ? '' : text, ...(image && { image }), security: device.verified ? 'verified' : device.trusted ? 'first-use' : 'unverified' }
         } catch {
           return { ...base, text: 'Encrypted message unavailable on this device.', security: 'unavailable' }
         }
@@ -144,11 +147,20 @@ export function watchMessages(chatId: string, uid: string, next: (messages: Chat
   return () => { active = false; unsubscribe() }
 }
 
-export async function sendMessage(chatId: string, uid: string, participants: string[], text: string): Promise<void> {
-  const body = text.trim()
-  if (!body || body.length > 4000) throw new Error('Messages must contain 1–4,000 characters.')
+export async function loadImage(chatId: string, messageId: string, image: ImageKey): Promise<Blob> {
+  const result = await getDoc(doc(firestore, 'chats', chatId, 'attachments', messageId))
+  if (!result.exists()) throw new Error('The image was deleted.')
+  const data = await decryptAttachment((result.data().data as Bytes).toUint8Array(), image, chatId, messageId)
+  return new Blob([data], { type: 'image/jpeg' })
+}
+
+export async function sendMessage(chatId: string, uid: string, participants: string[], content: string | Uint8Array<ArrayBuffer>): Promise<void> {
+  const text = typeof content === 'string' ? content.trim() : ''
+  if (typeof content === 'string' && (!text || text.length > 4000)) throw new Error('Messages must contain 1–4,000 characters.')
   const chat = doc(firestore, 'chats', chatId)
   const message = doc(collection(chat, 'messages'))
+  const attachment = typeof content === 'string' ? null : await encryptAttachment(content, chatId, message.id)
+  const body = attachment ? imageBody(attachment.image) : text
   const local = await localDevice(uid)
   const current = publicDevice(local)
   const devicesByUser = await Promise.all(participants.map((participant) => listDevices(participant, current)))
@@ -162,6 +174,11 @@ export async function sendMessage(chatId: string, uid: string, participants: str
   if (sealed.length > 100000) throw new Error('The encrypted message exceeds the size limit.')
   const batch = writeBatch(firestore)
   batch.set(message, { version: 2, senderId: uid, senderDeviceId: local.id, sealed, createdAt: serverTimestamp() })
+  if (attachment) {
+    batch.set(doc(chat, 'attachments', message.id), {
+      senderId: uid, data: Bytes.fromUint8Array(attachment.data), createdAt: serverTimestamp(),
+    })
+  }
   batch.update(chat, {
     lastMessageAt: serverTimestamp(),
     lastMessage: { messageId: message.id, senderId: uid },
