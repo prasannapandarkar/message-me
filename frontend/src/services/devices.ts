@@ -53,6 +53,8 @@ export async function registerDevice(uid: string): Promise<LocalDevice> {
   if (!globalThis.isSecureContext || !crypto.subtle || !globalThis.indexedDB) {
     throw new Error('Encrypted chat requires HTTPS or localhost and browser storage.')
   }
+  // Ask the browser not to evict keys and verified devices when storage runs low.
+  void navigator.storage?.persist?.().catch(() => {})
   let local = await readLocal(uid)
   if (!local) {
     const keys = await generateDeviceKeys()

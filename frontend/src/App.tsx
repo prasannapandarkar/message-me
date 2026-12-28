@@ -419,6 +419,17 @@ export default function App() {
     setDeviceRevision((value) => value + 1)
   }
 
+  function confirmAllDevices() {
+    if (!localPublic) return
+    const pending = devices.filter((device) => !device.verified)
+    if (!window.confirm(`Verify ${pending.length} device(s)? Only continue if you know all of them belong to you or your contact.`)) return
+    pending.forEach((device) => verifyDevice(device, localPublic.uid))
+    setDevices((current) => current.map((device) => ({ ...device, verified: true, trusted: true })))
+    setSecurityOpen(false)
+    setTrustRevision((value) => value + 1)
+    setDeviceRevision((value) => value + 1)
+  }
+
   async function removeDevice(device: DeviceInfo) {
     if (!profile || device.uid !== profile.uid || device.id === localPublic?.id) return
     if (!window.confirm('Revoke this device? It will stop receiving new messages.')) return
@@ -525,6 +536,7 @@ export default function App() {
               {device.uid === profile?.uid && device.id !== localPublic?.id && <button className="text-button" onClick={() => removeDevice(device)}>Revoke</button>}
             </div>
           </div>)}
+          {devices.some((device) => !device.verified) && <button className="primary-button" onClick={confirmAllDevices}>Verify all</button>}
           <button className="text-button" onClick={() => setDeviceRevision((value) => value + 1)}>Refresh devices</button>
         </section>}
         <div className="message-scroll" ref={scrollArea} onScroll={(event) => {
