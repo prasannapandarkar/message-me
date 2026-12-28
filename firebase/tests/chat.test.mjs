@@ -94,3 +94,24 @@ test('Google users can register and exchange messages only within their chat', a
     senderId: 'bob', text: 'Unencrypted write', createdAt: serverTimestamp(),
   }))
 })
+
+test('users can delete their own messages and clear chats only for themselves', async () => {
+  const alice = account('alice')
+  const bob = account('bob')
+  const outsider = account('outsider')
+  const message = (db) => doc(db, 'chats', 'alice:bob', 'messages', 'ABCDEFGHIJKLMNOPQRST')
+  const marker = (db, uid) => doc(db, 'users', uid, 'chatClears', 'alice:bob')
+
+  await assertSucceeds(getDoc(marker(alice, 'alice')))
+  await assertSucceeds(setDoc(marker(alice, 'alice'), { clearedAt: serverTimestamp(), hidden: true }))
+  await assertSucceeds(updateDoc(marker(alice, 'alice'), { hidden: false }))
+  await assertFails(updateDoc(marker(alice, 'alice'), { clearedAt: new Date(0) }))
+  await assertFails(getDoc(marker(bob, 'alice')))
+  await assertFails(setDoc(marker(bob, 'alice'), { clearedAt: serverTimestamp(), hidden: true }))
+  await assertFails(setDoc(marker(outsider, 'outsider'), { clearedAt: serverTimestamp(), hidden: true }))
+
+  await assertFails(deleteDoc(message(bob)))
+  await assertFails(deleteDoc(message(outsider)))
+  await assertFails(deleteDoc(doc(alice, 'chats', 'alice:bob')))
+  await assertSucceeds(deleteDoc(message(alice)))
+})

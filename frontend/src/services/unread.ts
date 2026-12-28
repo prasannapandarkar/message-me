@@ -10,12 +10,14 @@ export function comparePositions(a: ReadPosition, b: ReadPosition): number {
   return a.at.seconds - b.at.seconds || a.at.nanoseconds - b.at.nanoseconds || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 }
 
-export function watchUnread(chatId: string, uid: string, next: (value: Unread) => void, fail: (error: Error) => void): Unsubscribe {
+export function watchUnread(chatId: string, uid: string, clearedAt: Timestamp | null, next: (value: Unread) => void, fail: (error: Error) => void): Unsubscribe {
   let stopMessages: Unsubscribe | undefined
   const stopPosition = onSnapshot(doc(firestore, 'users', uid, 'chatReads', chatId), (position) => {
     stopMessages?.()
     const data = position.data() as { lastReadAt: Timestamp; lastReadId: string } | undefined
-    const read = data ? { at: data.lastReadAt, id: data.lastReadId } : { at: Timestamp.fromMillis(0), id: '' }
+    let read = data ? { at: data.lastReadAt, id: data.lastReadId } : { at: Timestamp.fromMillis(0), id: '' }
+    // Cleared messages never count as unread.
+    if (clearedAt && comparePositions({ at: clearedAt, id: '' }, read) > 0) read = { at: clearedAt, id: '' }
     const messages = query(collection(firestore, 'chats', chatId, 'messages'),
       where('createdAt', '>=', read.at), orderBy('createdAt', 'desc'), limit(100))
     stopMessages = onSnapshot(messages, (snapshot) => {

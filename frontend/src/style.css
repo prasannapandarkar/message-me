@@ -157,3 +157,6 @@ input { min-width: 0; flex: 1; border: 1px solid #d1ded6; background: #fff; bord
   .show-chat .conversation { display: flex; }
   .back-button { display: inline-block; }
 }
+
+.conversation-header { flex-wrap: wrap; }
+.delete-message { display: block; margin-left: auto; font-size: 11px; padding: 2px 0 0; }

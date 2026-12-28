@@ -7,6 +7,7 @@ import {
   comparePositions, markChatDelivered, markChatRead, watchPeerReceipts, watchUnread, type PeerReceipts, type Unread,
 } from './services/unread'
 import { clearTyping, setTyping, watchTyping } from './services/typing'
+import { clearChat, deleteMessage, isCleared, showChat, watchChatClear, type ChatClear } from './services/remove'
 import TopBar from './components/TopBar'
 import Modal from './components/Modal'
 import AkshayPanel from './components/AkshayPanel'
@@ -63,6 +64,7 @@ export default function App() {
   const [savingProfile, setSavingProfile] = useState(false)
   const [peerReceipts, setPeerReceipts] = useState<PeerReceipts>({ read: null, delivered: null })
   const [peerTyping, setPeerTyping] = useState(false)
+  const [clears, setClears] = useState<Record<string, ChatClear | null>>({})
   const scrollArea = useRef<HTMLDivElement>(null)
   const nearBottom = useRef(true)
   const marked = useRef(new Map<string, string>())
@@ -73,6 +75,11 @@ export default function App() {
   const selectedChat = chats.find((chat) => chat.id === selected)
   const otherId = selectedChat?.participants.find((id) => id !== profile?.uid)
   const other = otherId ? profiles[otherId] : undefined
+  const listedChats = chats.filter((chat) => !(clears[chat.id]?.hidden && isCleared(chat.lastMessageAt, clears[chat.id])))
+  // Wait for the clear marker so cleared messages never flash on screen.
+  const visibleMessages = selected && clears[selected] !== undefined
+    ? messages.filter((message) => !isCleared(message.createdAt, clears[selected])) : []
+  const clearKey = Object.entries(clears).map(([id, clear]) => `${id}:${clear?.clearedAt.toMillis() ?? 0}`).sort().join('|')
 
   useEffect(() => onAuthStateChanged(firebaseAuth, (next) => {
     setUser(next)
@@ -93,6 +100,7 @@ export default function App() {
     setDevices([])
     setSecurityOpen(false)
     setUnread({})
+    setClears({})
     setDialog(null)
     setDialogError('')
     marked.current.clear()
@@ -165,14 +173,25 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    if (!profile || !chatIds) return
+    const stops = chatIds.split('|').map((id) => watchChatClear(profile.uid, id, (value) => {
+      setClears((current) => ({ ...current, [id]: value }))
+    }, (error) => {
+      setClears((current) => ({ ...current, [id]: null }))
+      setNotice(errorText(error))
+    }))
+    return () => stops.forEach((stop) => stop())
+  }, [profile, chatIds])
+
+  useEffect(() => {
     if (!profile || !chatIds) { setUnread({}); return }
     const ids = chatIds.split('|')
     setUnread((current) => Object.fromEntries(Object.entries(current).filter(([id]) => ids.includes(id))))
-    const stops = ids.map((id) => watchUnread(id, profile.uid, (value) => {
+    const stops = ids.map((id) => watchUnread(id, profile.uid, clears[id]?.clearedAt ?? null, (value) => {
       setUnread((current) => ({ ...current, [id]: value }))
     }, (error) => setNotice(`Could not load unread counts. ${errorText(error)}`)))
     return () => stops.forEach((stop) => stop())
-  }, [profile, chatIds])
+  }, [profile, chatIds, clearKey])
 
   useEffect(() => {
     if (!selected || assistantOpen || !profile || !foreground || (narrow && !mobileChat)) return
@@ -247,7 +266,7 @@ export default function App() {
 
   useEffect(() => {
     if (nearBottom.current && scrollArea.current) scrollArea.current.scrollTop = scrollArea.current.scrollHeight
-  }, [messages])
+  }, [messages, clears])
 
   async function googleLogin() {
     setBusy(true)
@@ -314,6 +333,7 @@ export default function App() {
       setProfileError('')
       const id = await openChat(currentProfile.uid, other.uid)
       setProfiles((current) => ({ ...current, [other.uid]: other }))
+      if (clears[id]?.hidden) await showChat(currentProfile.uid, id)
       selectChat(id)
       setFound(null)
       setSearched(false)
@@ -362,6 +382,30 @@ export default function App() {
     if (peerReceipts.read && comparePositions(peerReceipts.read, position) >= 0) return 'Read'
     if (peerReceipts.delivered && comparePositions(peerReceipts.delivered, position) >= 0) return 'Delivered'
     return 'Sent'
+  }
+
+  async function removeMessage(message: ChatMessage) {
+    if (!selected || message.senderId !== profile?.uid) return
+    if (!window.confirm('Delete this message for both of you? This cannot be undone.')) return
+    try { await deleteMessage(selected, message.id) }
+    catch (error) { setNotice(`Could not delete the message. ${errorText(error)}`) }
+  }
+
+  async function removeChat(hide: boolean) {
+    if (!selected || !profile) return
+    const chatId = selected
+    const question = hide
+      ? 'Delete this chat from your list? The other person keeps their copy.'
+      : 'Clear all messages for you? The other person keeps their copy.'
+    if (!window.confirm(question)) return
+    try {
+      await clearChat(profile.uid, chatId, hide)
+      if (hide) {
+        stopTyping()
+        setSelected(null)
+        setMobileChat(false)
+      }
+    } catch (error) { setNotice(`Could not ${hide ? 'delete' : 'clear'} the chat. ${errorText(error)}`) }
   }
 
   function confirmDevice(device: DeviceInfo) {
@@ -431,9 +475,9 @@ export default function App() {
       </section>
       <section className="conversation-section">
         {notice && selected && <div className="error-note sidebar-notice" role="alert">{notice}</div>}
-        <h2>Conversations <span className="count">{chats.length}</span></h2>
-        {chats.length === 0 && <p className="muted small">Your conversations will appear here.</p>}
-        <div className="chat-list">{chats.map((chat) => {
+        <h2>Conversations <span className="count">{listedChats.length}</span></h2>
+        {listedChats.length === 0 && <p className="muted small">Your conversations will appear here.</p>}
+        <div className="chat-list">{listedChats.map((chat) => {
           const peerId = chat.participants.find((id) => id !== profile?.uid)
           const peer = peerId ? profiles[peerId] : undefined
           const name = peer?.displayName ?? peer?.email ?? 'Conversation'
@@ -446,7 +490,7 @@ export default function App() {
                 </span>}
                 <strong>{name}</strong>
               </span>
-              <span>{chat.lastMessage ? (chat.lastMessage.text ? 'Earlier unencrypted message' : 'Encrypted message') : 'Start the conversation'}</span>
+              <span>{chat.lastMessage && !isCleared(chat.lastMessageAt, clears[chat.id]) ? (chat.lastMessage.text ? 'Earlier unencrypted message' : 'Encrypted message') : 'Start the conversation'}</span>
             </span>
           </button>
         })}</div>
@@ -465,6 +509,8 @@ export default function App() {
           <button className="text-button" onClick={() => setSecurityOpen((value) => !value)}>
             {securityOpen ? 'Hide security' : 'Security details'}
           </button>
+          <button className="text-button" onClick={() => removeChat(false)}>Clear chat</button>
+          <button className="text-button" onClick={() => removeChat(true)}>Delete chat</button>
         </header>
         {securityOpen && <section className="security-panel">
           <h2>Verify device safety codes</h2>
@@ -485,9 +531,11 @@ export default function App() {
           const element = event.currentTarget
           nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80
         }} aria-live="polite">
-          {messages.length === 0 && <p className="empty-messages">Send the first message to begin.</p>}
-          {messages.map((message) => <div key={message.id} className={`message-row ${message.senderId === profile?.uid ? 'mine' : ''}`}>
-            <div className="bubble"><p>{message.text}</p><time>{message.security === 'legacy' ? 'Earlier unencrypted message · ' : message.security === 'unverified' ? 'Unverified device · ' : message.security === 'first-use' ? 'First-use trust · ' : ''}{formatTime(message.createdAt)}{message.senderId === profile?.uid ? ` · ${messageStatus(message)}` : ''}</time></div>
+          {visibleMessages.length === 0 && <p className="empty-messages">Send the first message to begin.</p>}
+          {visibleMessages.map((message) => <div key={message.id} className={`message-row ${message.senderId === profile?.uid ? 'mine' : ''}`}>
+            <div className="bubble"><p>{message.text}</p><time>{message.security === 'legacy' ? 'Earlier unencrypted message · ' : message.security === 'unverified' ? 'Unverified device · ' : message.security === 'first-use' ? 'First-use trust · ' : ''}{formatTime(message.createdAt)}{message.senderId === profile?.uid ? ` · ${messageStatus(message)}` : ''}</time>
+              {message.senderId === profile?.uid && message.createdAt && <button type="button" className="text-button delete-message" onClick={() => removeMessage(message)}>Delete</button>}
+            </div>
           </div>)}
         </div>
         {peerTyping && <p className="typing-indicator" role="status">{other?.displayName ?? 'Contact'} is typing…</p>}

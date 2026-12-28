@@ -69,6 +69,16 @@ service cloud.firestore {
             || request.resource.data.lastDeliveredAt >= resource.data.lastDeliveredAt);
         allow list, delete: if false;
       }
+      match /chatClears/{chatId} {
+        allow get: if googleUser() && request.auth.uid == uid;
+        allow create, update: if googleUser() && request.auth.uid == uid && participant(chatId)
+          && request.resource.data.keys().hasOnly(['clearedAt', 'hidden'])
+          && request.resource.data.keys().hasAll(['clearedAt', 'hidden'])
+          && request.resource.data.hidden is bool
+          && (request.resource.data.clearedAt == request.time
+            || (resource != null && request.resource.data.clearedAt == resource.data.clearedAt));
+        allow list, delete: if false;
+      }
       match /devices/{deviceId} {
         allow get: if googleUser();
         allow list: if googleUser() && request.query.limit != null && request.query.limit <= 11;
@@ -147,7 +157,9 @@ service cloud.firestore {
           && request.resource.data.createdAt == request.time
           && getAfter(/databases/$(database)/documents/chats/$(chatId)).data.lastMessage.messageId == messageId
           && getAfter(/databases/$(database)/documents/chats/$(chatId)).data.lastMessageAt == request.time;
-        allow update, delete: if false;
+        allow update: if false;
+        // Only the sender can delete a message, and it is removed for both people.
+        allow delete: if participant(chatId) && resource.data.senderId == request.auth.uid;
       }
     }
     match /{document=**} {
