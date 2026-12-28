@@ -50,7 +50,7 @@ The frontend uses Firebase Authentication and Firestore directly for chat. Fires
 
 New messages use experimental end-to-end encryption in the browser. Compare device safety codes over a trusted channel and mark devices verified before sending. See [Encryption design and limitations](docs/encryption.md). Older messages remain unencrypted in Firestore.
 
-The current interface supports one-to-one text chats and displays the most recent 100 messages and up to 100 conversations. Media, groups, read receipts, and older-history pagination remain future work. Production deployment should also include abuse prevention, App Check, monitoring, and a retention policy.
+The current interface supports one-to-one text chats and displays the most recent 100 messages and up to 100 conversations. Attachments now support arbitrary file types up to 100 MiB, encrypted in the browser with AES-256-GCM before upload to Firebase Storage. Image, video, audio, and PDF files can be previewed where the browser supports them; other formats can be downloaded after local decryption. Filenames, MIME types, sizes, and per-file keys are included only in the encrypted message envelope. Configure and deploy `firebase/storage.rules` with `firebase deploy --only storage --config firebase/firebase.json --project YOUR_PROJECT_ID` and ensure Firebase Storage is enabled for the project. Older image messages stored in Firestore remain readable. Groups and older-history pagination remain future work. Production deployment should also include abuse prevention, App Check, monitoring, a retention policy, and an independent cryptographic review.
 
 ## Checks
 
