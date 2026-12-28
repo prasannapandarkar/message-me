@@ -151,7 +151,7 @@ export function watchMessages(chatId: string, uid: string, next: (messages: Chat
 
 export async function loadAttachment(chatId: string, messageId: string, value: AttachmentKey): Promise<Blob> {
   let encrypted: Uint8Array
-  try { encrypted = await getBytes(ref(firebaseStorage, `chats/${chatId}/attachments/${messageId}`), 100 * 1024 * 1024 + 16) }
+  try { encrypted = new Uint8Array(await getBytes(ref(firebaseStorage, `chats/${chatId}/attachments/${messageId}`), 100 * 1024 * 1024 + 16)) }
   catch (error) {
     const legacy = await getDoc(doc(firestore, 'chats', chatId, 'attachments', messageId))
     if (!legacy.exists()) throw error
