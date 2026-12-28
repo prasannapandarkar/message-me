@@ -526,6 +526,11 @@ export default function App() {
           </button>
         })}</div>
       </section>
+      <footer className="sidebar-footer">
+        <span className="developer-mark" aria-hidden="true">✦</span>
+        <span className="developer-copy"><span>Designed &amp; developed by</span><strong>Prasanna Pandarkar</strong></span>
+        <button type="button" className="developer-about" onClick={() => setDialog('about')} aria-label="About Message Me">About</button>
+      </footer>
     </aside>
     <section className="conversation">
       {notice && selected && !assistantOpen && <div className="error-note banner" role="alert">{notice}<button className="text-button" onClick={() => setNotice('')}>Dismiss</button></div>}
