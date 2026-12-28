@@ -30,3 +30,10 @@ export async function decryptAttachment(data: Uint8Array, value: Pick<Attachment
   const key = await crypto.subtle.importKey('raw',fromBase64(value.key),'AES-GCM',false,['decrypt'])
   return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:fromBase64(value.iv),additionalData:context(chatId,messageId)},key,new Uint8Array(data))) as Uint8Array<ArrayBuffer>
 }
+
+/** Legacy image ciphertext used the original chatId:messageId AAD. */
+export async function decryptLegacyImage(data: Uint8Array, image: ImageKey, chatId: string, messageId: string) {
+  const key = await crypto.subtle.importKey('raw', fromBase64(image.key), 'AES-GCM', false, ['decrypt'])
+  const clear = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64(image.iv), additionalData: new TextEncoder().encode(`${chatId}:${messageId}`) }, key, new Uint8Array(data))
+  return new Uint8Array(clear) as Uint8Array<ArrayBuffer>
+}
