@@ -55,7 +55,7 @@ export default function TopBar({ name, onEdit, onSecurity, onAbout, onSignOut }:
     <div className="brand"><span className="brand-mark" aria-hidden="true">M</span><span>Message Me</span></div>
     <div className="top-actions">
       {name && <div className="profile-chip" title={name}>
-        <span className="profile-chip-avatar" aria-hidden="true">{name.trim().split(/\\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('') || '?'}</span>
+        <span className="profile-chip-avatar" aria-hidden="true">{name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('') || '?'}</span>
         <span>{name}</span>
       </div>}
       <div className="theme-switch" role="group" aria-label="Color theme">
