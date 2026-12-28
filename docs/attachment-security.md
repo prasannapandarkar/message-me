@@ -1,0 +1,9 @@
+# Encrypted file attachments
+
+Message Me encrypts file bytes in the sender's browser with a fresh AES-256-GCM key and a unique 96-bit IV for each message. The chat ID and message ID are authenticated as additional data. The per-file key, IV, original filename, declared MIME type, and plaintext byte length are included in the existing signed, multi-recipient JWE message body; they are not written to Cloud Storage metadata or object names. The object uploaded to Firebase Storage is only the AES-GCM ciphertext and uses the generic `application/octet-stream` content type.
+
+Recipients must already have an active, trusted device key. The existing message envelope encrypts the attachment metadata and file key separately to each active recipient device. Downloaded bytes are authenticated and decrypted locally before preview or download. A modified ciphertext fails AES-GCM authentication.
+
+The current implementation accepts arbitrary file formats up to 100 MiB. Browser preview is limited to image, audio, video, PDF, and text formats supported by the browser; all other formats can be downloaded after decryption. Storage rules restrict reads to chat participants and uploads to participants, with a 100 MiB object limit. Deploy `firebase/storage.rules` with `firebase deploy --only storage --project YOUR_PROJECT_ID`.
+
+**Security limitations:** this is an extension of the existing experimental cryptographic design, not an independently audited messenger. The existing device key model does not provide a Double Ratchet or forward secrecy. A compromised browser, malicious deployed JavaScript, browser extension, or device can access plaintext. Firebase still observes chat membership, object sizes, timing, and access patterns. Review the Firestore and Storage rules and perform adversarial testing before production use. Old image messages remain readable through the legacy Firestore attachment path.
