@@ -171,3 +171,8 @@ input { min-width: 0; flex: 1; border: 1px solid #d1ded6; background: #fff; bord
 
 [data-theme="dark"] .photo-button { background: #292929; border-color: #505050; color: #e5e5e5; }
 [data-theme="dark"] .photo-button:hover:not(.disabled) { background: #363636; border-color: #686868; }
+
+.developer-credit { margin-top: 18px; padding-top: 12px; border-top: 1px solid #dce6df; color: #64766e; font-size: 12px; }
+.developer-credit strong { color: #176959; font-weight: 700; }
+[data-theme="dark"] .developer-credit { border-color: #414141; color: #b0b0b0; }
+[data-theme="dark"] .developer-credit strong { color: #d4d4d4; }
