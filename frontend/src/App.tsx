@@ -577,8 +577,8 @@ export default function App() {
         </div>
         {peerTyping && <p className="typing-indicator" role="status">{other?.displayName ?? 'Contact'} is typing…</p>}
         <form className="composer" onSubmit={submitMessage}>
-          <label className={`text-button photo-button ${sending || !localPublic || !selectedChat ? 'disabled' : ''}`}>
-            + Attach
+          <label className={`text-button photo-button ${sending || !localPublic || !selectedChat ? 'disabled' : ''}`} aria-label="Attach a file">
+            <span aria-hidden="true">🔗</span> Attach
             <input type="file" className="sr-only" disabled={sending || !localPublic || !selectedChat} onChange={submitImage} />
           </label>
           <label className="sr-only" htmlFor="message">Message</label>
