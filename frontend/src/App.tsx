@@ -527,7 +527,7 @@ export default function App() {
         })}</div>
       </section>
       <footer className="sidebar-footer">
-        <span className="developer-mark" aria-hidden="true">✦</span>
+        <span className="developer-mark" aria-hidden="true">P</span>
         <span className="developer-copy"><span>Designed &amp; developed by</span><strong>Prasanna Pandarkar</strong></span>
         <button type="button" className="developer-about" onClick={() => setDialog('about')} aria-label="About Message Me">About</button>
       </footer>
