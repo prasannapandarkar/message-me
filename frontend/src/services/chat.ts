@@ -7,7 +7,7 @@ import { firestore, firebaseStorage } from './firebase'
 import { getBytes, ref, uploadBytes } from 'firebase/storage'
 import { getDevice, listDevices, localDevice, publicDevice } from './devices'
 import { openMessage, sealMessage } from './sealed'
-import { decryptAttachment, encryptAttachment, attachmentBody, parseAttachmentBody, parseImageBody, type AttachmentKey, type ImageKey } from './attachment'
+import { decryptAttachment, decryptLegacyImage, encryptAttachment, attachmentBody, parseAttachmentBody, parseImageBody, type AttachmentKey, type ImageKey } from './attachment'
 
 export type Profile = { uid: string; email: string; displayName: string }
 export type Chat = {
@@ -162,7 +162,7 @@ export async function loadAttachment(chatId: string, messageId: string, value: A
 export async function loadImage(chatId: string, messageId: string, image: ImageKey): Promise<Blob> {
   const result = await getDoc(doc(firestore, 'chats', chatId, 'attachments', messageId))
   if (!result.exists()) throw new Error('The image was deleted.')
-  const data = await decryptAttachment((result.data().data as Bytes).toUint8Array(), image, chatId, messageId)
+  const data = await decryptLegacyImage((result.data().data as Bytes).toUint8Array(), image, chatId, messageId)
   return new Blob([data], { type: 'image/jpeg' })
 }
 
