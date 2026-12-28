@@ -42,6 +42,7 @@ export default function App() {
   const [profileError, setProfileError] = useState('')
   const [profiles, setProfiles] = useState<Record<string, Profile>>({})
   const [chats, setChats] = useState<Chat[]>([])
+  const [chatsLoading, setChatsLoading] = useState(true)
   const [selected, setSelected] = useState<string | null>(null)
   const [assistantOpen, setAssistantOpen] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -91,6 +92,7 @@ export default function App() {
     setProfileError('')
     setProfiles({})
     setChats([])
+    setChatsLoading(true)
     setSelected(null)
     setAssistantOpen(false)
     setMessages([])
@@ -216,15 +218,47 @@ export default function App() {
     registerProfile(user).then((value) => {
       if (active) { setProfile(value); setProfileError('') }
     }).catch((error: unknown) => {
-      if (active) setProfileError(`Could not register your profile. ${errorText(error)}`)
+      if (active) {
+        // Keep the authenticated identity available so existing chats can load
+        // even when the profile document request temporarily fails offline.
+        setProfile({
+          uid: user.uid,
+          email: (user.email ?? '').toLowerCase(),
+          displayName: user.displayName?.trim() || user.email?.split('@')[0] || 'User',
+        })
+        setProfileError(`Could not register your profile. ${errorText(error)}`)
+      }
     })
     return () => { active = false }
   }, [user])
 
   useEffect(() => {
-    if (!profile) return
-    return watchChats(profile.uid, setChats, (error) => setNotice(`Could not load chats. ${errorText(error)}`))
+    if (!profile) { setChatsLoading(false); return }
+    setChatsLoading(true)
+    return watchChats(profile.uid, (value) => {
+      setChats(value)
+      setChatsLoading(false)
+    }, (error) => {
+      setChatsLoading(false)
+      setNotice(`Could not load chats. ${errorText(error)}`)
+    })
   }, [profile])
+
+  // Retry profile/device registration automatically when the browser reconnects.
+  useEffect(() => {
+    if (!user || !profileError) return
+    const reconnect = () => {
+      if (!navigator.onLine) return
+      registerProfile(user).then((value) => {
+        setProfile(value)
+        setProfileError('')
+      }).catch((error: unknown) => {
+        setProfileError(`Could not register your profile. ${errorText(error)}`)
+      })
+    }
+    window.addEventListener('online', reconnect)
+    return () => window.removeEventListener('online', reconnect)
+  }, [user, profileError])
 
   useEffect(() => {
     if (!profile) return
@@ -308,7 +342,14 @@ export default function App() {
     setProfileError('')
     setBusy(true)
     try { setProfile(await registerProfile(user, true)) }
-    catch (error) { setProfileError(`Could not register your profile. ${errorText(error)}`) }
+    catch (error) {
+      setProfile({
+        uid: user.uid,
+        email: (user.email ?? '').toLowerCase(),
+        displayName: user.displayName?.trim() || user.email?.split('@')[0] || 'User',
+      })
+      setProfileError(`Could not register your profile. ${errorText(error)}`)
+    }
     finally { setBusy(false) }
   }
 
@@ -507,7 +548,9 @@ export default function App() {
       <section className="conversation-section">
         {notice && selected && <div className="error-note sidebar-notice" role="alert">{notice}</div>}
         <h2>Conversations <span className="count">{listedChats.length}</span></h2>
-        {listedChats.length === 0 && <p className="muted small">Your conversations will appear here.</p>}
+        {chatsLoading
+          ? <p className="muted small" role="status">Loading conversations…</p>
+          : listedChats.length === 0 && <p className="muted small">Your conversations will appear here.</p>}
         <div className="chat-list">{listedChats.map((chat) => {
           const peerId = chat.participants.find((id) => id !== profile?.uid)
           const peer = peerId ? profiles[peerId] : undefined
