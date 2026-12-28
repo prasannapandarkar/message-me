@@ -8,8 +8,9 @@ import {
 } from './services/unread'
 import { clearTyping, setTyping, watchTyping } from './services/typing'
 import { clearChat, deleteMessage, isCleared, showChat, watchChatClear, type ChatClear } from './services/remove'
-import { compressImage } from './services/attachment'
+import { MAX_ATTACHMENT_BYTES } from './services/attachment'
 import ImageMessage from './components/ImageMessage'
+import FileMessage from './components/FileMessage'
 import TopBar from './components/TopBar'
 import Modal from './components/Modal'
 import AkshayPanel from './components/AkshayPanel'
@@ -388,9 +389,10 @@ export default function App() {
     setSending(true)
     setNotice('')
     try {
-      await sendMessage(chatId, profile.uid, participants, await compressImage(file))
+      if (file.size > MAX_ATTACHMENT_BYTES) throw new Error('Choose a file smaller than 100 MB.')
+      await sendMessage(chatId, profile.uid, participants, { data: new Uint8Array(await file.arrayBuffer()), file })
       nearBottom.current = true
-    } catch (error) { setNotice(`Image could not be sent. ${errorText(error)}`) }
+    } catch (error) { setNotice(`Attachment could not be sent. ${errorText(error)}`) }
     finally { setSending(false) }
   }
 
@@ -563,8 +565,9 @@ export default function App() {
         }} aria-live="polite">
           {visibleMessages.length === 0 && <p className="empty-messages">Send the first message to begin.</p>}
           {visibleMessages.map((message) => <div key={message.id} className={`message-row ${message.senderId === profile?.uid ? 'mine' : ''}`}>
-            <div className="bubble">{message.image
-              ? <ImageMessage chatId={selected} messageId={message.id} image={message.image} onLoad={() => {
+            <div className="bubble">{message.attachment
+              ? <FileMessage chatId={selected} messageId={message.id} attachment={message.attachment} />
+              : message.image ? <ImageMessage chatId={selected} messageId={message.id} image={message.image} onLoad={() => {
                   if (nearBottom.current && scrollArea.current) scrollArea.current.scrollTop = scrollArea.current.scrollHeight
                 }} />
               : <p>{message.text}</p>}<time>{message.security === 'legacy' ? 'Earlier unencrypted message · ' : message.security === 'unverified' ? 'Unverified device · ' : message.security === 'first-use' ? 'First-use trust · ' : ''}{formatTime(message.createdAt)}{message.senderId === profile?.uid ? ` · ${messageStatus(message)}` : ''}</time>
@@ -575,8 +578,8 @@ export default function App() {
         {peerTyping && <p className="typing-indicator" role="status">{other?.displayName ?? 'Contact'} is typing…</p>}
         <form className="composer" onSubmit={submitMessage}>
           <label className={`text-button photo-button ${sending || !localPublic || !selectedChat ? 'disabled' : ''}`}>
-            Photo
-            <input type="file" accept="image/*" className="sr-only" disabled={sending || !localPublic || !selectedChat} onChange={submitImage} />
+            + Attach
+            <input type="file" className="sr-only" disabled={sending || !localPublic || !selectedChat} onChange={submitImage} />
           </label>
           <label className="sr-only" htmlFor="message">Message</label>
           <input id="message" placeholder="Write a message…" value={draft} maxLength={4000} onChange={(event) => { setDraft(event.target.value); updateTyping(event.target.value) }} onBlur={stopTyping} autoComplete="off" />

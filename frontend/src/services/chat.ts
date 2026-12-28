@@ -3,10 +3,11 @@ import {
   Bytes, collection, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp,
   setDoc, Timestamp, where, writeBatch, type Unsubscribe,
 } from 'firebase/firestore'
-import { firestore } from './firebase'
+import { firestore, firebaseStorage } from './firebase'
+import { getBytes, ref, uploadBytes } from 'firebase/storage'
 import { getDevice, listDevices, localDevice, publicDevice } from './devices'
 import { openMessage, sealMessage } from './sealed'
-import { decryptAttachment, encryptAttachment, imageBody, parseImageBody, type ImageKey } from './attachment'
+import { decryptAttachment, decryptLegacyImage, encryptAttachment, attachmentBody, parseAttachmentBody, parseImageBody, type AttachmentKey, type ImageKey } from './attachment'
 
 export type Profile = { uid: string; email: string; displayName: string }
 export type Chat = {
@@ -17,7 +18,7 @@ export type Chat = {
 }
 export type ChatMessage = {
   id: string; senderId: string; text: string; createdAt: Timestamp | null
-  image?: ImageKey
+  image?: ImageKey; attachment?: AttachmentKey
   security: 'verified' | 'first-use' | 'unverified' | 'legacy' | 'unavailable'
 }
 type StoredMessage = { senderId: string; senderDeviceId?: string; version?: number; sealed?: string; text?: string; createdAt: Timestamp | null }
@@ -135,8 +136,9 @@ export function watchMessages(chatId: string, uid: string, next: (messages: Chat
           const text = await openMessage(data.sealed, {
             chatId, messageId: item.id, senderId: data.senderId, senderDeviceId: data.senderDeviceId,
           }, device, local)
-          const image = parseImageBody(text)
-          return { ...base, text: image ? '' : text, ...(image && { image }), security: device.verified ? 'verified' : device.trusted ? 'first-use' : 'unverified' }
+          const attachment = parseAttachmentBody(text)
+          const image = attachment ? null : parseImageBody(text)
+          return { ...base, text: (image || attachment) ? '' : text, ...(image && { image }), ...(attachment && { attachment }), security: device.verified ? 'verified' : device.trusted ? 'first-use' : 'unverified' }
         } catch {
           return { ...base, text: 'Encrypted message unavailable on this device.', security: 'unavailable' }
         }
@@ -147,20 +149,30 @@ export function watchMessages(chatId: string, uid: string, next: (messages: Chat
   return () => { active = false; unsubscribe() }
 }
 
+export async function loadAttachment(chatId: string, messageId: string, value: AttachmentKey): Promise<Blob> {
+  let encrypted: Uint8Array
+  try { encrypted = await getBytes(ref(firebaseStorage, `chats/${chatId}/attachments/${messageId}`), 100 * 1024 * 1024 + 16) }
+  catch (error) {
+    const legacy = await getDoc(doc(firestore, 'chats', chatId, 'attachments', messageId))
+    if (!legacy.exists()) throw error
+    encrypted = (legacy.data().data as Bytes).toUint8Array()
+  }
+  return new Blob([await decryptAttachment(encrypted, value, chatId, messageId)], { type: value.type || 'application/octet-stream' })
+}
 export async function loadImage(chatId: string, messageId: string, image: ImageKey): Promise<Blob> {
   const result = await getDoc(doc(firestore, 'chats', chatId, 'attachments', messageId))
   if (!result.exists()) throw new Error('The image was deleted.')
-  const data = await decryptAttachment((result.data().data as Bytes).toUint8Array(), image, chatId, messageId)
+  const data = await decryptLegacyImage((result.data().data as Bytes).toUint8Array(), image, chatId, messageId)
   return new Blob([data], { type: 'image/jpeg' })
 }
 
-export async function sendMessage(chatId: string, uid: string, participants: string[], content: string | Uint8Array<ArrayBuffer>): Promise<void> {
+export async function sendMessage(chatId: string, uid: string, participants: string[], content: string | { data: Uint8Array<ArrayBuffer>; file: File }): Promise<void> {
   const text = typeof content === 'string' ? content.trim() : ''
   if (typeof content === 'string' && (!text || text.length > 4000)) throw new Error('Messages must contain 1–4,000 characters.')
   const chat = doc(firestore, 'chats', chatId)
   const message = doc(collection(chat, 'messages'))
-  const attachment = typeof content === 'string' ? null : await encryptAttachment(content, chatId, message.id)
-  const body = attachment ? imageBody(attachment.image) : text
+  const attachment = typeof content === 'string' ? null : await encryptAttachment(content.data, chatId, message.id, content.file)
+  const body = attachment ? attachmentBody(attachment.attachment) : text
   const local = await localDevice(uid)
   const current = publicDevice(local)
   const devicesByUser = await Promise.all(participants.map((participant) => listDevices(participant, current)))
@@ -175,9 +187,7 @@ export async function sendMessage(chatId: string, uid: string, participants: str
   const batch = writeBatch(firestore)
   batch.set(message, { version: 2, senderId: uid, senderDeviceId: local.id, sealed, createdAt: serverTimestamp() })
   if (attachment) {
-    batch.set(doc(chat, 'attachments', message.id), {
-      senderId: uid, data: Bytes.fromUint8Array(attachment.data), createdAt: serverTimestamp(),
-    })
+    await uploadBytes(ref(firebaseStorage, `chats/${chatId}/attachments/${message.id}`), attachment.data, { contentType: 'application/octet-stream' })
   }
   batch.update(chat, {
     lastMessageAt: serverTimestamp(),
