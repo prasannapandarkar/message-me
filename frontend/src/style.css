@@ -163,3 +163,5 @@ input { min-width: 0; flex: 1; border: 1px solid #d1ded6; background: #fff; bord
 .message-image { display: block; max-width: 100%; max-height: 320px; border-radius: 10px; }
 .photo-button { align-self: center; cursor: pointer; }
 .photo-button.disabled { opacity: .5; cursor: default; }
+
+.attachment-video{display:block;max-width:100%;max-height:360px;border-radius:10px}.attachment-pdf{width:min(100%,560px);height:420px;border:0}.file-attachment{min-width:180px;max-width:100%}.attachment-caption{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:12px;margin-top:7px;overflow-wrap:anywhere}.attachment-caption span{color:#64766e}.attachment-caption a{color:#176959;font-weight:650}
