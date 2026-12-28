@@ -12,7 +12,7 @@ service firebase.storage {
       // are encrypted inside the message envelope in Firestore.
       allow read: if participant(chatId);
       allow create: if participant(chatId)
-        && request.resource.size <= 100 * 1024 * 1024
+        && request.resource.size <= 100 * 1024 * 1024 + 16
         && request.resource.contentType == 'application/octet-stream';
       allow update, delete: if false;
     }
