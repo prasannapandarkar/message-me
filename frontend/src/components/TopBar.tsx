@@ -18,8 +18,8 @@ function Icon({ name }: { name: 'sun' | 'moon' | 'settings' }) {
 }
 
 function initialTheme(): Theme {
-  const saved = localStorage.getItem('message-me:theme')
-  return saved === 'light' || saved === 'dark' ? saved : window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  const saved = localStorage.getItem('message-me:theme-v2')
+  return saved === 'light' || saved === 'dark' ? saved : 'light'
 }
 
 export default function TopBar({ name, onEdit, onSecurity, onAbout, onSignOut }: Props) {
@@ -45,7 +45,7 @@ export default function TopBar({ name, onEdit, onSecurity, onAbout, onSignOut }:
   }, [menuOpen])
   function changeTheme(value: Theme) {
     setTheme(value)
-    localStorage.setItem('message-me:theme', value)
+    localStorage.setItem('message-me:theme-v2', value)
   }
   function action(callback?: () => void) {
     setMenuOpen(false)
