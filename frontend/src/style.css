@@ -168,3 +168,6 @@ input { min-width: 0; flex: 1; border: 1px solid #d1ded6; background: #fff; bord
 .photo-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 9px 16px; border: 1px solid #b8c9bf; border-radius: 999px; background: #fff; color: #245b49; font-size: 14px; font-weight: 650; line-height: 1; white-space: nowrap; }
 .photo-button:hover:not(.disabled) { background: #f0f7f2; border-color: #6c9a81; }
 .photo-button input { display: none; }
+
+[data-theme="dark"] .photo-button { background: #292929; border-color: #505050; color: #e5e5e5; }
+[data-theme="dark"] .photo-button:hover:not(.disabled) { background: #363636; border-color: #686868; }
