@@ -3,6 +3,16 @@
 export type AttachmentKey = { key: string; iv: string; name: string; type: string; size: number }
 export type ImageKey = { key: string; iv: string }
 export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
+const SAFE_TYPES = new Set([
+  'image/png', 'image/jpeg', 'image/gif', 'image/webp',
+  'video/mp4', 'video/webm', 'audio/webm', 'audio/mp4', 'audio/mpeg', 'audio/ogg',
+  'application/pdf',
+])
+
+export function safeType(type: string): string {
+  const base = type.toLowerCase().split(';')[0].trim()
+  return SAFE_TYPES.has(base) ? base : 'application/octet-stream'
+}
 const PREFIX = '\u0000attachment:'
 const LEGACY_IMAGE_PREFIX = '\u0000image:'
 const toBase64 = (bytes: Uint8Array) => { let binary = ''; for (let i=0;i<bytes.length;i+=0x8000) binary += String.fromCharCode(...bytes.subarray(i,i+0x8000)); return btoa(binary) }

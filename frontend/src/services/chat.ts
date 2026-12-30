@@ -7,7 +7,7 @@ import { firestore, firebaseStorage } from './firebase'
 import { getBytes, ref, uploadBytes } from 'firebase/storage'
 import { getDevice, listDevices, localDevice, publicDevice } from './devices'
 import { openMessage, sealMessage } from './sealed'
-import { decryptAttachment, decryptLegacyImage, encryptAttachment, attachmentBody, parseAttachmentBody, parseImageBody, type AttachmentKey, type ImageKey } from './attachment'
+import { decryptAttachment, decryptLegacyImage, encryptAttachment, attachmentBody, parseAttachmentBody, parseImageBody, safeType, type AttachmentKey, type ImageKey } from './attachment'
 import { decodeContent, encodeContent, type ReplyQuote } from './message-content'
 
 export type Profile = { uid: string; email: string; displayName: string }
@@ -189,7 +189,7 @@ export async function loadAttachment(chatId: string, messageId: string, value: A
     if (!legacy.exists()) throw error
     encrypted = (legacy.data().data as Bytes).toUint8Array()
   }
-  return new Blob([await decryptAttachment(encrypted, value, chatId, messageId)], { type: value.type || 'application/octet-stream' })
+  return new Blob([await decryptAttachment(encrypted, value, chatId, messageId)], { type: safeType(value.type) })
 }
 export async function loadImage(chatId: string, messageId: string, image: ImageKey): Promise<Blob> {
   const result = await getDoc(doc(firestore, 'chats', chatId, 'attachments', messageId))
