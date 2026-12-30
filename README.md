@@ -37,6 +37,19 @@ The endpoint verifies Firebase ID tokens and limits request size and output. Its
 
 Run the assistant's mocked tests with `node --test test/akshay.test.mjs` from `frontend`.
 
+Akshay gives each signed-in user 20 credits per UTC calendar month. Each accepted
+message costs 4 credits, for up to five messages per month. Credits are deducted
+before calling Gemini, so an accepted request can still cost credits if the
+provider fails. The panel shows the remaining balance. Local and Netlify endpoints
+share the balance when configured for the same Firebase project.
+
+The credit endpoint requires the updated Firestore rules. After reviewing
+`firebase/firestore.rules`, deploy them from `firebase` with
+`npx firebase deploy --only firestore:rules --project YOUR_PROJECT_ID` and deploy
+the frontend. Set `FIREBASE_PROJECT_ID` on Netlify to the same project used by
+the frontend. Run credit and API tests from `frontend` with
+`node --test test/akshay.test.mjs test/akshay-credits.test.mjs`.
+
 ## Test a conversation
 
 1. Open the frontend URL in two separate browser profiles or a regular and private window.
@@ -45,6 +58,32 @@ Run the assistant's mocked tests with `node --test test/akshay.test.mjs` from `f
 4. Send a message. The second window should show the conversation and the message automatically.
 
 ## Security and scope
+
+Chat actions include encrypted replies and text edits, groups of 3–8 members,
+and optional expiring text messages. Group members accept invitations before
+joining. Admins can invite and promote members, and anyone can leave. The last
+admin leaving transfers admin status to a remaining member.
+Groups share the existing 20-device encryption limit across all members. Search
+filters decrypted messages already loaded in the browser. Scroll to the top
+to load earlier pages. Online sharing is opt-in in the top-left Settings menu and publishes a recent activity
+timestamp to signed-in users while enabled.
+
+The chat options menu sets the disappearing-text timer for future messages in
+that chat. The selection is saved in the current browser. Options include off,
+1 hour, 1 day, 7 days, and 30 days.
+
+For these features, deploy both Firestore rules and indexes from `firebase`.
+Review any proposed index changes before confirming the deployment.
+
+```powershell
+npx firebase deploy --only firestore:rules,firestore:indexes --project YOUR_PROJECT_ID
+```
+
+The index configuration enables Firestore TTL on `messages.expiresAt`. The app
+hides expired text locally at the selected time. Firestore deletion is asynchronous
+and can occur later. Expiry currently applies to text messages, and recipients may
+retain copies. TTL deletion can incur charges. Group names, membership, reactions,
+and presence are visible metadata.
 
 The frontend uses Firebase Authentication and Firestore directly for chat. Firestore rules require a verified Google identity, limit chat and message access to participants, validate writes, and prevent directory listing. Exact-email lookups are available to signed-in users.
 

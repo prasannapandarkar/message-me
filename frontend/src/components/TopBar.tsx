@@ -6,7 +6,10 @@ type Props = {
   onEdit?: () => void
   onSecurity?: () => void
   onAbout?: () => void
+  onCredits?: () => void
   onSignOut?: () => void
+  shareOnline?: boolean
+  onShareOnline?: (enabled: boolean) => void
 }
 
 function Icon({ name }: { name: 'sun' | 'moon' | 'settings' }) {
@@ -22,7 +25,7 @@ function initialTheme(): Theme {
   return saved === 'light' || saved === 'dark' ? saved : 'light'
 }
 
-export default function TopBar({ name, onEdit, onSecurity, onAbout, onSignOut }: Props) {
+export default function TopBar({ name, onEdit, onSecurity, onAbout, onCredits, onSignOut, shareOnline, onShareOnline }: Props) {
   const [theme, setTheme] = useState<Theme>(initialTheme)
   const [menuOpen, setMenuOpen] = useState(false)
   const menu = useRef<HTMLDivElement>(null)
@@ -54,26 +57,30 @@ export default function TopBar({ name, onEdit, onSecurity, onAbout, onSignOut }:
   return <header className="top-bar">
     <div className="brand"><span className="brand-mark" aria-hidden="true">M</span><span>Message Me</span></div>
     <div className="top-actions">
-      {name && <div className="profile-chip" title={name}>
-        <span className="profile-chip-avatar" aria-hidden="true">{name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('') || '?'}</span>
-        <span>{name}</span>
+    {name && <div className="profile-chip" title={name}>
+      <span className="profile-chip-avatar" aria-hidden="true">{name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('') || '?'}</span>
+      <span>{name}</span>
+    </div>}
+    <div className="theme-switch" role="group" aria-label="Color theme">
+      <button type="button" aria-label="Light mode" title="Light mode" aria-pressed={theme === 'light'} onClick={() => changeTheme('light')}><Icon name="sun" /></button>
+      <button type="button" aria-label="Dark mode" title="Dark mode" aria-pressed={theme === 'dark'} onClick={() => changeTheme('dark')}><Icon name="moon" /></button>
+    </div>
+    {onSignOut && <div className="settings-wrap" ref={menu}>
+      <button type="button" className="settings-trigger" aria-label="Settings" aria-expanded={menuOpen} aria-controls="settings-menu" onClick={() => setMenuOpen(open => !open)}>
+        <Icon name="settings" /><span>Settings</span>
+      </button>
+      {menuOpen && <div className="settings-menu" id="settings-menu">
+        {name && <p className="settings-name">{name}</p>}
+        {onShareOnline && <label className="settings-presence"><span>Share online status</span>
+          <input type="checkbox" role="switch" checked={!!shareOnline} onChange={event => onShareOnline(event.target.checked)} />
+        </label>}
+        {onEdit && <button onClick={() => action(onEdit)}>Edit profile</button>}
+        {onSecurity && <button onClick={() => action(onSecurity)}>Security details</button>}
+        <button onClick={() => action(onAbout)}>About Message Me</button>
+        {onCredits && <button onClick={() => action(onCredits)}>Developer credits</button>}
+        <button className="signout-option" onClick={() => action(onSignOut)}>Sign out</button>
       </div>}
-      <div className="theme-switch" role="group" aria-label="Color theme">
-        <button type="button" aria-label="Light mode" title="Light mode" aria-pressed={theme === 'light'} onClick={() => changeTheme('light')}><Icon name="sun" /></button>
-        <button type="button" aria-label="Dark mode" title="Dark mode" aria-pressed={theme === 'dark'} onClick={() => changeTheme('dark')}><Icon name="moon" /></button>
-      </div>
-      {onSignOut && <div className="settings-wrap" ref={menu}>
-        <button type="button" className="settings-trigger" aria-label="Settings" aria-expanded={menuOpen} aria-controls="settings-menu" onClick={() => setMenuOpen((open) => !open)}>
-          <Icon name="settings" /><span>Settings</span>
-        </button>
-        {menuOpen && <div className="settings-menu" id="settings-menu">
-          {name && <p className="settings-name">{name}</p>}
-          {onEdit && <button onClick={() => action(onEdit)}>Edit profile</button>}
-          {onSecurity && <button onClick={() => action(onSecurity)}>Security details</button>}
-          <button onClick={() => action(onAbout)}>About Message Me</button>
-          <button className="signout-option" onClick={() => action(onSignOut)}>Sign out</button>
-        </div>}
-      </div>}
+    </div>}
     </div>
   </header>
 }

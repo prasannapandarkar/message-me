@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose'
+import { creditStore } from './akshay-credits.mjs'
 
 const keys = createRemoteJWKSet(new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'))
 const requests = new Map()
@@ -60,13 +61,18 @@ function allowed(uid) {
 export async function handleAkshay(request, options = {}) {
   const apiKey = options.apiKey ?? process.env.GEMINI_API_KEY
   const projectId = options.projectId ?? process.env.FIREBASE_PROJECT_ID ?? 'massage-me-664c8'
-  if (request.method !== 'POST') return json(405, { error: 'Use POST to ask Akshay.' })
-  if (!apiKey) return json(503, { error: 'Akshay is not configured yet. Set GEMINI_API_KEY on the server.' })
+  if (request.method !== 'POST' && request.method !== 'GET') return json(405, { error: 'Use GET or POST for Akshay.' })
+  if (request.method === 'POST' && !apiKey) return json(503, { error: 'Akshay is not configured yet. Set GEMINI_API_KEY on the server.' })
   const token = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1]
   if (!token) return json(401, { error: 'Please sign in again.' })
   let uid
   try { uid = await (options.verifyToken ?? verifyFirebaseToken)(token, projectId) }
   catch { return json(401, { error: 'Please sign in again.' }) }
+  const credits = (options.creditStore ?? creditStore)(projectId, uid, token)
+  if (request.method === 'GET') {
+    try { return json(200, { remaining: await credits.balance(), monthly: 20, cost: 4 }) }
+    catch { return json(503, { error: 'Credit balance is temporarily unavailable.' }) }
+  }
   let data
   try { data = JSON.parse(await readBody(request)) }
   catch { return json(400, { error: 'Invalid or oversized request.' }) }
@@ -78,6 +84,12 @@ export async function handleAkshay(request, options = {}) {
     return json(400, { error: 'Invalid conversation. Start a new assistant chat and try again.' })
   }
   if (!allowed(uid)) return json(429, { error: 'Too many requests. Please wait a minute.' })
+  let remaining
+  try {
+    const result = await credits.spend()
+    remaining = result.remaining
+    if (!result.spent) return json(402, { error: 'No Akshay credits remaining this month.', remaining })
+  } catch { return json(503, { error: 'Credit balance is temporarily unavailable. Please try again.' }) }
   try {
     const response = await (options.fetchImpl ?? fetch)(
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent',
@@ -92,13 +104,13 @@ export async function handleAkshay(request, options = {}) {
         signal: AbortSignal.timeout(25000),
       },
     )
-    if (response.status === 429) return json(429, { error: 'The AI quota is currently exhausted. Try again later.' })
-    if (!response.ok) return json(502, { error: 'The AI provider could not respond. Check the server key and model access.' })
+    if (response.status === 429) return json(429, { error: 'The AI quota is currently exhausted. Try again later.', remaining })
+    if (!response.ok) return json(502, { error: 'The AI provider could not respond. Check the server key and model access.', remaining })
     const result = await response.json()
     const text = result.candidates?.[0]?.content?.parts?.filter(p => !p.thought).map(p => p.text ?? '').join('').trim()
-    if (!text) return json(422, { error: 'The AI could not answer this prompt. Try a different question.' })
-    return json(200, { text: text.slice(0, 4000) })
+    if (!text) return json(422, { error: 'The AI could not answer this prompt. Try a different question.', remaining })
+    return json(200, { text: text.slice(0, 4000), remaining })
   } catch {
-    return json(502, { error: 'The AI service is unavailable. Please try again.' })
+    return json(502, { error: 'The AI service is unavailable. Please try again.', remaining })
   }
 }

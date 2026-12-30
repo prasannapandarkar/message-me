@@ -10,7 +10,10 @@ function request(messages, token = 'test-token') {
   })
 }
 const prompt = [{ role: 'user', text: 'Hello' }]
-const options = { apiKey: 'test-key', verifyToken: async () => 'test-user' }
+const options = {
+  apiKey: 'test-key', verifyToken: async () => 'test-user',
+  creditStore: () => ({ balance: async () => 20, spend: async () => ({ remaining: 16, spent: true }) }),
+}
 
 test('requires configuration and authentication', async () => {
   assert.equal((await handleAkshay(request(prompt), { apiKey: '' })).status, 503)
@@ -34,7 +37,27 @@ test('sends only assistant conversation to Gemini and returns text', async () =>
     },
   })
   assert.equal(response.status, 200)
-  assert.deepEqual(await response.json(), { text: 'Hi!' })
+  assert.deepEqual(await response.json(), { text: 'Hi!', remaining: 16 })
+})
+
+test('reports balance and blocks exhausted credits before calling Gemini', async () => {
+  const balance = await handleAkshay(new Request('http://localhost/api/akshay', {
+    headers: { authorization: 'Bearer test-token' },
+  }), options)
+  assert.deepEqual(await balance.json(), { remaining: 20, monthly: 20, cost: 4 })
+  const response = await handleAkshay(request(prompt), {
+    ...options, creditStore: () => ({ spend: async () => ({ remaining: 0, spent: false }) }),
+    fetchImpl: async () => { throw Error('Gemini must not be called') },
+  })
+  assert.equal(response.status, 402)
+  assert.equal((await response.json()).remaining, 0)
+})
+
+test('fails closed when credit storage is unavailable', async () => {
+  const response = await handleAkshay(request(prompt), {
+    ...options, creditStore: () => ({ spend: async () => { throw Error() } }),
+  })
+  assert.equal(response.status, 503)
 })
 
 test('handles provider quota and failures', async () => {

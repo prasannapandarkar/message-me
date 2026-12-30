@@ -1,13 +1,14 @@
 import type { User } from 'firebase/auth'
 import {
-  Bytes, collection, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp,
-  setDoc, Timestamp, where, writeBatch, type Unsubscribe,
+  Bytes, collection, doc, documentId, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, startAfter,
+  setDoc, Timestamp, updateDoc, where, writeBatch, type Unsubscribe,
 } from 'firebase/firestore'
 import { firestore, firebaseStorage } from './firebase'
 import { getBytes, ref, uploadBytes } from 'firebase/storage'
 import { getDevice, listDevices, localDevice, publicDevice } from './devices'
 import { openMessage, sealMessage } from './sealed'
 import { decryptAttachment, decryptLegacyImage, encryptAttachment, attachmentBody, parseAttachmentBody, parseImageBody, type AttachmentKey, type ImageKey } from './attachment'
+import { decodeContent, encodeContent, type ReplyQuote } from './message-content'
 
 export type Profile = { uid: string; email: string; displayName: string }
 export type Chat = {
@@ -15,15 +16,32 @@ export type Chat = {
   participants: string[]
   lastMessageAt: Timestamp | null
   lastMessage: { messageId: string; senderId: string; text?: string } | null
+  groupName?: string
+  createdBy?: string; admins?: string[]
 }
 export type ChatMessage = {
   id: string; senderId: string; text: string; createdAt: Timestamp | null
   image?: ImageKey; attachment?: AttachmentKey
+  reply?: ReplyQuote; editedAt?: Timestamp; expiresAt?: Timestamp; forwarded?: boolean
   security: 'verified' | 'first-use' | 'unverified' | 'legacy' | 'unavailable'
 }
-type StoredMessage = { senderId: string; senderDeviceId?: string; version?: number; sealed?: string; text?: string; createdAt: Timestamp | null }
+type StoredMessage = { senderId: string; senderDeviceId?: string; version?: number; sealed?: string; text?: string; createdAt: Timestamp | null; editedAt?: Timestamp; expiresAt?: Timestamp }
 
-export async function registerProfile(user: User, refreshToken = false): Promise<Profile> {
+const pendingProfiles = new Map<string, Promise<Profile>>()
+
+export function registerProfile(user: User, refreshToken = false): Promise<Profile> {
+  // Development remounts and concurrent callers can request the same profile.
+  const key = `${user.uid}:${refreshToken}`
+  const pending = pendingProfiles.get(key)
+  if (pending) return pending
+  const request = registerProfileOnce(user, refreshToken).finally(() => {
+    if (pendingProfiles.get(key) === request) pendingProfiles.delete(key)
+  })
+  pendingProfiles.set(key, request)
+  return request
+}
+
+async function registerProfileOnce(user: User, refreshToken: boolean): Promise<Profile> {
   if (!user.email || !user.emailVerified) throw new Error('A verified Google email is required.')
   const token = await user.getIdTokenResult(refreshToken)
   if (token.claims.aud !== firestore.app.options.projectId) {
@@ -39,16 +57,11 @@ export async function registerProfile(user: User, refreshToken = false): Promise
     email: user.email.toLowerCase(),
     displayName: (savedName?.trim() || user.displayName?.trim() || user.email.split('@')[0]).slice(0, 80),
   }
-  try {
-    await setDoc(doc(firestore, 'users', user.uid), profile)
-  } catch (error) {
-    throw profileWriteError('user profile', error)
-  }
-  try {
-    await setDoc(doc(firestore, 'directory', profile.email), profile)
-  } catch (error) {
-    throw profileWriteError('email directory', error)
-  }
+  const batch = writeBatch(firestore)
+  batch.set(doc(firestore, 'users', user.uid), profile)
+  batch.set(doc(firestore, 'directory', profile.email), profile)
+  try { await batch.commit() }
+  catch (error) { throw profileWriteError('profile and email directory', error) }
   return profile
 }
 
@@ -100,6 +113,21 @@ export async function openChat(uid: string, otherUid: string): Promise<string> {
   return id
 }
 
+export async function createGroup(uid: string, members: string[], name: string): Promise<string> {
+  const participants = [...new Set([uid, ...members])].sort()
+  if (participants.length < 3 || participants.length > 8 || !name.trim() || name.trim().length > 60) {
+    throw new Error('Groups require a name and 3–8 unique members.')
+  }
+  const ref = doc(collection(firestore, 'chats'))
+  const batch = writeBatch(firestore)
+  batch.set(ref, { participants: [uid], admins: [uid], groupName: name.trim(), createdBy: uid, createdAt: serverTimestamp(), lastMessageAt: serverTimestamp(), lastMessage: null })
+  for (const member of participants.filter(id => id !== uid)) {
+    batch.set(doc(firestore, 'users', member, 'groupInvites', ref.id), { groupName: name.trim(), invitedBy: uid, createdAt: serverTimestamp() })
+  }
+  await batch.commit()
+  return ref.id
+}
+
 export function watchChats(uid: string, next: (chats: Chat[]) => void, fail: (error: Error) => void): Unsubscribe {
   const q = query(collection(firestore, 'chats'), where('participants', 'array-contains', uid), limit(100))
   return onSnapshot(q, (snapshot) => {
@@ -109,8 +137,11 @@ export function watchChats(uid: string, next: (chats: Chat[]) => void, fail: (er
   }, fail)
 }
 
-export function watchMessages(chatId: string, uid: string, next: (messages: ChatMessage[]) => void, fail: (error: Error) => void): Unsubscribe {
-  const q = query(collection(firestore, 'chats', chatId, 'messages'), orderBy('createdAt', 'desc'), limit(100))
+export function watchMessages(chatId: string, uid: string, next: (messages: ChatMessage[]) => void, fail: (error: Error) => void, before?: ChatMessage, onlyId?: string): Unsubscribe {
+  const base = collection(firestore, 'chats', chatId, 'messages')
+  const q = onlyId ? query(base, where(documentId(), '==', onlyId), limit(1)) : before?.createdAt
+    ? query(base, orderBy('createdAt', 'desc'), orderBy(documentId(), 'desc'), startAfter(before.createdAt, before.id), limit(100))
+    : query(base, orderBy('createdAt', 'desc'), limit(100))
   let generation = 0
   let active = true
   const senderKeys = new Map<string, ReturnType<typeof getDevice>>()
@@ -121,7 +152,7 @@ export function watchMessages(chatId: string, uid: string, next: (messages: Chat
       const current = publicDevice(local)
       const messages = await Promise.all(snapshot.docs.map(async (item): Promise<ChatMessage> => {
         const data = item.data() as StoredMessage
-        const base = { id: item.id, senderId: data.senderId, createdAt: data.createdAt }
+        const base = { id: item.id, senderId: data.senderId, createdAt: data.createdAt, editedAt: data.editedAt, expiresAt: data.expiresAt }
         if (data.version !== 2 || !data.sealed || !data.senderDeviceId) {
           return { ...base, text: data.text ?? 'Message unavailable.', security: 'legacy' }
         }
@@ -136,9 +167,10 @@ export function watchMessages(chatId: string, uid: string, next: (messages: Chat
           const text = await openMessage(data.sealed, {
             chatId, messageId: item.id, senderId: data.senderId, senderDeviceId: data.senderDeviceId,
           }, device, local)
-          const attachment = parseAttachmentBody(text)
-          const image = attachment ? null : parseImageBody(text)
-          return { ...base, text: (image || attachment) ? '' : text, ...(image && { image }), ...(attachment && { attachment }), security: device.verified ? 'verified' : device.trusted ? 'first-use' : 'unverified' }
+          const content = decodeContent(text)
+          const attachment = parseAttachmentBody(content.text)
+          const image = attachment ? null : parseImageBody(content.text)
+          return { ...base, text: (image || attachment) ? '' : content.text, reply: content.reply, forwarded: content.forwarded, ...(image && { image }), ...(attachment && { attachment }), security: device.verified ? 'verified' : device.trusted ? 'first-use' : 'unverified' }
         } catch {
           return { ...base, text: 'Encrypted message unavailable on this device.', security: 'unavailable' }
         }
@@ -166,26 +198,36 @@ export async function loadImage(chatId: string, messageId: string, image: ImageK
   return new Blob([data], { type: 'image/jpeg' })
 }
 
-export async function sendMessage(chatId: string, uid: string, participants: string[], content: string | { data: Uint8Array<ArrayBuffer>; file: File }): Promise<void> {
+async function sealForChat(chatId: string, messageId: string, uid: string, participants: string[], body: string) {
+  const local = await localDevice(uid)
+  const current = publicDevice(local)
+  const devicesByUser = await Promise.all(participants.map(participant => listDevices(participant, current)))
+  if (devicesByUser.some(devices => devices.length === 0)) throw new Error('A participant has no active encryption device yet.')
+  const devices = devicesByUser.flat()
+  if (!devices.some(device => device.uid === uid && device.id === local.id)) throw new Error('This device is no longer active.')
+  if (devices.some(device => !device.trusted)) throw new Error('Verify new or additional devices in the chat’s security panel before sending.')
+  const sealed = await sealMessage(body, { chatId, messageId, senderId: uid, senderDeviceId: local.id }, local.keys, devices)
+  if (sealed.length > 100000) throw new Error('The encrypted message exceeds the size limit.')
+  return { sealed, senderDeviceId: local.id }
+}
+
+export async function editMessage(chatId: string, uid: string, participants: string[], message: ChatMessage, text: string) {
+  if (message.senderId !== uid || message.attachment || message.image || !text.trim() || text.trim().length > 4000) throw new Error('Invalid message edit.')
+  const encrypted = await sealForChat(chatId, message.id, uid, participants, encodeContent(text.trim(), message.reply, message.forwarded))
+  await updateDoc(doc(firestore, 'chats', chatId, 'messages', message.id), { ...encrypted, editedAt: serverTimestamp() })
+}
+
+export async function sendMessage(chatId: string, uid: string, participants: string[], content: string | { data: Uint8Array<ArrayBuffer>; file: File }, options: { reply?: ReplyQuote; lifetime?: number; forwarded?: boolean } = {}): Promise<void> {
   const text = typeof content === 'string' ? content.trim() : ''
   if (typeof content === 'string' && (!text || text.length > 4000)) throw new Error('Messages must contain 1–4,000 characters.')
   const chat = doc(firestore, 'chats', chatId)
   const message = doc(collection(chat, 'messages'))
   const attachment = typeof content === 'string' ? null : await encryptAttachment(content.data, chatId, message.id, content.file)
-  const body = attachment ? attachmentBody(attachment.attachment) : text
-  const local = await localDevice(uid)
-  const current = publicDevice(local)
-  const devicesByUser = await Promise.all(participants.map((participant) => listDevices(participant, current)))
-  if (devicesByUser.some((devices) => devices.length === 0)) throw new Error('A participant has no active encryption device yet.')
-  const devices = devicesByUser.flat()
-  if (!devices.some((device) => device.uid === uid && device.id === local.id)) throw new Error('This device is no longer active.')
-  if (devices.some((device) => !device.trusted)) throw new Error('Verify new or additional devices in the chat’s security panel before sending.')
-  const sealed = await sealMessage(body, {
-    chatId, messageId: message.id, senderId: uid, senderDeviceId: local.id,
-  }, local.keys, devices)
-  if (sealed.length > 100000) throw new Error('The encrypted message exceeds the size limit.')
+  const body = attachment ? encodeContent(attachmentBody(attachment.attachment), undefined, options.forwarded) : encodeContent(text, options.reply, options.forwarded)
+  const encrypted = await sealForChat(chatId, message.id, uid, participants, body)
   const batch = writeBatch(firestore)
-  batch.set(message, { version: 2, senderId: uid, senderDeviceId: local.id, sealed, createdAt: serverTimestamp() })
+  batch.set(message, { version: 2, senderId: uid, ...encrypted, createdAt: serverTimestamp(),
+    ...(options.lifetime && { expiresAt: Timestamp.fromMillis(Date.now() + options.lifetime * 1000) }) })
   if (attachment) {
     await uploadBytes(ref(firebaseStorage, `chats/${chatId}/attachments/${message.id}`), attachment.data, { contentType: 'application/octet-stream' })
   }

@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing'
-import { Bytes, collection, deleteDoc, doc, getDoc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore'
+import { Bytes, collection, deleteDoc, doc, getDoc, getDocs, limit, query, serverTimestamp, setDoc, Timestamp, updateDoc, where, writeBatch } from 'firebase/firestore'
 
 let env
 before(async () => {
@@ -19,6 +19,82 @@ function account(uid) {
     firebase: { sign_in_provider: 'google.com', identities: { 'google.com': [uid] } },
   }).firestore()
 }
+
+test('Akshay credits can only be spent in increments of four by their owner', async () => {
+  const alice = account('credit-alice')
+  const bob = account('credit-bob')
+  const ref = doc(alice, 'akshayCredits', 'credit-alice')
+  const now = new Date()
+  const period = { year: now.getUTCFullYear(), month: now.getUTCMonth() + 1 }
+  await assertSucceeds(getDoc(ref))
+  await assertFails(setDoc(ref, { ...period, remaining: 20 }))
+  await assertFails(setDoc(ref, { ...period, remaining: 16, extra: true }))
+  await assertSucceeds(setDoc(ref, { ...period, remaining: 16 }))
+  await assertFails(getDoc(doc(bob, 'akshayCredits', 'credit-alice')))
+  await assertFails(updateDoc(doc(bob, 'akshayCredits', 'credit-alice'), { remaining: 12 }))
+  await assertFails(updateDoc(ref, { remaining: 20 }))
+  for (const remaining of [12, 8, 4, 0]) await assertSucceeds(updateDoc(ref, { remaining }))
+  await assertFails(updateDoc(ref, { remaining: -4 }))
+  await assertFails(deleteDoc(ref))
+})
+
+test('groups, edits, expiry and private presence settings respect ownership', async () => {
+  const alice = account('group-alice'), bob = account('group-bob'), carol = account('group-carol')
+  await Promise.all([register(alice, 'group-alice'), register(bob, 'group-bob'), register(carol, 'group-carol')])
+  const group = 'ABCDEFGHIJKLMNOPQRST'
+  const data = { participants: ['group-alice'], admins: ['group-alice'], groupName: 'Friends', createdBy: 'group-alice', createdAt: serverTimestamp(), lastMessageAt: serverTimestamp(), lastMessage: null }
+  const create = writeBatch(alice)
+  create.set(doc(alice, 'chats', group), data)
+  for (const uid of ['group-bob', 'group-carol']) create.set(doc(alice, 'users', uid, 'groupInvites', group), {
+    groupName: 'Friends', invitedBy: 'group-alice', createdAt: serverTimestamp(),
+  })
+  await assertSucceeds(create.commit())
+  await assertFails(updateDoc(doc(bob, 'chats', group), { participants: ['group-alice', 'group-bob'] }))
+  for (const [db, uid] of [[bob, 'group-bob'], [carol, 'group-carol']]) {
+    const join = writeBatch(db)
+    join.update(doc(db, 'chats', group), { participants: uid === 'group-bob' ? ['group-alice', uid] : ['group-alice', 'group-bob', uid] })
+    join.delete(doc(db, 'users', uid, 'groupInvites', group))
+    await assertSucceeds(join.commit())
+  }
+  await assertSucceeds(updateDoc(doc(alice, 'chats', group), { admins: ['group-alice', 'group-bob'] }))
+  await assertFails(updateDoc(doc(carol, 'chats', group), { admins: ['group-alice', 'group-bob', 'group-carol'] }))
+  await assertFails(updateDoc(doc(bob, 'chats', group), { participants: ['group-bob'] }))
+  const deviceId = 'a'.repeat(32)
+  await assertSucceeds(setDoc(doc(alice, 'users', 'group-alice', 'devices', deviceId), {
+    encryptionPublic: 'A'.repeat(120), signingPublic: 'B'.repeat(120), active: true, createdAt: serverTimestamp(),
+  }))
+  const batch = writeBatch(alice)
+  const messageId = 'BCDEFGHIJKLMNOPQRSTU'
+  const message = doc(alice, 'chats', group, 'messages', messageId)
+  batch.set(message, { version: 2, senderId: 'group-alice', senderDeviceId: deviceId, sealed: 'abc.def.ghi', createdAt: serverTimestamp(), expiresAt: Timestamp.fromMillis(Date.now() + 3600000) })
+  batch.update(doc(alice, 'chats', group), { lastMessageAt: serverTimestamp(), lastMessage: { messageId, senderId: 'group-alice' } })
+  await assertSucceeds(batch.commit())
+  await assertSucceeds(updateDoc(message, { sealed: 'abc.def.xyz', editedAt: serverTimestamp() }))
+  const seen = doc(bob, 'chats', group, 'messageSeen', messageId)
+  await assertFails(setDoc(doc(alice, 'chats', group, 'messageSeen', messageId), { seenAt: serverTimestamp() }))
+  await assertSucceeds(setDoc(seen, { seenAt: serverTimestamp() }))
+  await assertSucceeds(updateDoc(message, { sealed: 'abc.def.xyz', editedAt: serverTimestamp() }))
+  await env.withSecurityRulesDisabled(async context => {
+    await setDoc(doc(context.firestore(), 'chats', group, 'messageSeen', messageId), { seenAt: Timestamp.fromMillis(Date.now() - 180000) })
+  })
+  await assertFails(updateDoc(message, { sealed: 'abc.def.ghi', editedAt: serverTimestamp() }))
+  await assertFails(updateDoc(doc(bob, 'chats', group, 'messages', messageId), { sealed: 'abc.def.xyz', editedAt: serverTimestamp() }))
+  await assertFails(updateDoc(message, { expiresAt: Timestamp.fromMillis(Date.now() + 86400000) }))
+  const monthly = writeBatch(alice)
+  const monthlyId = 'CDEFGHIJKLMNOPQRSTUV'
+  monthly.set(doc(alice, 'chats', group, 'messages', monthlyId), {
+    version: 2, senderId: 'group-alice', senderDeviceId: deviceId, sealed: 'abc.def.ghi',
+    createdAt: serverTimestamp(), expiresAt: Timestamp.fromMillis(Date.now() + 30 * 86400000),
+  })
+  monthly.update(doc(alice, 'chats', group), { lastMessageAt: serverTimestamp(), lastMessage: { messageId: monthlyId, senderId: 'group-alice' } })
+  await assertSucceeds(monthly.commit())
+  const presence = doc(alice, 'presence', 'group-alice')
+  await assertSucceeds(setDoc(presence, { enabled: true, updatedAt: serverTimestamp() }))
+  await assertFails(updateDoc(doc(bob, 'presence', 'group-alice'), { enabled: true, updatedAt: serverTimestamp() }))
+  await assertSucceeds(setDoc(presence, { enabled: false, updatedAt: Timestamp.fromMillis(0) }))
+  await assertSucceeds(updateDoc(doc(carol, 'chats', group), { participants: ['group-alice', 'group-bob'], admins: ['group-alice', 'group-bob'] }))
+  await assertSucceeds(updateDoc(doc(alice, 'chats', group), { participants: ['group-bob'], admins: ['group-bob'] }))
+})
 async function register(db, uid) {
   const profile = { uid, email: `${uid}@gmail.com`, displayName: uid }
   const batch = writeBatch(db)
@@ -62,6 +138,21 @@ test('Google users can register and exchange messages only within their chat', a
     participants: ['alice', 'bob'], createdAt: serverTimestamp(), lastMessageAt: serverTimestamp(), lastMessage: null,
   }))
   await assertSucceeds(send(alice, 'alice', 'abc.def.ghi'))
+  const pin = doc(alice, 'chats', 'alice:bob', 'pins', 'current')
+  await assertSucceeds(setDoc(pin, { messageId: 'ABCDEFGHIJKLMNOPQRST', uid: 'alice', updatedAt: serverTimestamp() }))
+  await assertFails(getDoc(doc(outsider, 'chats', 'alice:bob', 'pins', 'current')))
+  await assertFails(setDoc(doc(bob, 'chats', 'alice:bob', 'pins', 'current'), { messageId: 'ZZZZZZZZZZZZZZZZZZZZ', uid: 'bob', updatedAt: serverTimestamp() }))
+  await assertSucceeds(deleteDoc(doc(bob, 'chats', 'alice:bob', 'pins', 'current')))
+  const reaction = doc(alice, 'chats', 'alice:bob', 'reactions', 'alice_ABCDEFGHIJKLMNOPQRST')
+  const reactionData = { uid: 'alice', messageId: 'ABCDEFGHIJKLMNOPQRST', emoji: '👍' }
+  await assertSucceeds(setDoc(reaction, reactionData))
+  await assertSucceeds(updateDoc(reaction, { emoji: '❤️' }))
+  await assertSucceeds(updateDoc(reaction, { emoji: '🔥' }))
+  await assertFails(updateDoc(reaction, { emoji: 'invalid' }))
+  await assertFails(deleteDoc(doc(bob, 'chats', 'alice:bob', 'reactions', 'alice_ABCDEFGHIJKLMNOPQRST')))
+  await assertFails(getDoc(doc(outsider, 'chats', 'alice:bob', 'reactions', 'alice_ABCDEFGHIJKLMNOPQRST')))
+  await assertSucceeds(getDocs(query(collection(bob, 'chats', 'alice:bob', 'reactions'), where('messageId', 'in', ['ABCDEFGHIJKLMNOPQRST']), limit(60))))
+  await assertSucceeds(deleteDoc(reaction))
   await assertSucceeds(getDocs(query(collection(bob, 'chats'), where('participants', 'array-contains', 'bob'), limit(100))))
   await assertSucceeds(getDoc(doc(bob, 'chats', 'alice:bob', 'messages', 'ABCDEFGHIJKLMNOPQRST')))
   const received = await getDoc(doc(bob, 'chats', 'alice:bob', 'messages', 'ABCDEFGHIJKLMNOPQRST'))
