@@ -66,14 +66,23 @@ test('groups, edits, expiry and private presence settings respect ownership', as
   const batch = writeBatch(alice)
   const messageId = 'BCDEFGHIJKLMNOPQRSTU'
   const message = doc(alice, 'chats', group, 'messages', messageId)
+  await quota(batch, alice, 'group-alice', group, messageId)
   batch.set(message, { version: 2, senderId: 'group-alice', senderDeviceId: deviceId, sealed: 'abc.def.ghi', createdAt: serverTimestamp(), expiresAt: Timestamp.fromMillis(Date.now() + 3600000) })
   batch.update(doc(alice, 'chats', group), { lastMessageAt: serverTimestamp(), lastMessage: { messageId, senderId: 'group-alice' } })
   await assertSucceeds(batch.commit())
-  await assertSucceeds(updateDoc(message, { sealed: 'abc.def.xyz', editedAt: serverTimestamp() }))
+  const edit = async () => {
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    const change = writeBatch(alice)
+    await quota(change, alice, 'group-alice', group, messageId)
+    change.update(message, { sealed: 'abc.def.xyz', editedAt: serverTimestamp() })
+    return change.commit()
+  }
+  await assertFails(updateDoc(message, { sealed: 'abc.def.xyz', editedAt: serverTimestamp() }))
+  await assertSucceeds(edit())
   const seen = doc(bob, 'chats', group, 'messageSeen', messageId)
   await assertFails(setDoc(doc(alice, 'chats', group, 'messageSeen', messageId), { seenAt: serverTimestamp() }))
   await assertSucceeds(setDoc(seen, { seenAt: serverTimestamp() }))
-  await assertSucceeds(updateDoc(message, { sealed: 'abc.def.xyz', editedAt: serverTimestamp() }))
+  await assertSucceeds(edit())
   await env.withSecurityRulesDisabled(async context => {
     await setDoc(doc(context.firestore(), 'chats', group, 'messageSeen', messageId), { seenAt: Timestamp.fromMillis(Date.now() - 180000) })
   })
@@ -82,6 +91,7 @@ test('groups, edits, expiry and private presence settings respect ownership', as
   await assertFails(updateDoc(message, { expiresAt: Timestamp.fromMillis(Date.now() + 86400000) }))
   const monthly = writeBatch(alice)
   const monthlyId = 'CDEFGHIJKLMNOPQRSTUV'
+  await quota(monthly, alice, 'group-alice', group, monthlyId)
   monthly.set(doc(alice, 'chats', group, 'messages', monthlyId), {
     version: 2, senderId: 'group-alice', senderDeviceId: deviceId, sealed: 'abc.def.ghi',
     createdAt: serverTimestamp(), expiresAt: Timestamp.fromMillis(Date.now() + 30 * 86400000),
@@ -95,6 +105,14 @@ test('groups, edits, expiry and private presence settings respect ownership', as
   await assertSucceeds(updateDoc(doc(carol, 'chats', group), { participants: ['group-alice', 'group-bob'], admins: ['group-alice', 'group-bob'] }))
   await assertSucceeds(updateDoc(doc(alice, 'chats', group), { participants: ['group-bob'], admins: ['group-bob'] }))
 })
+// The counter write that must accompany every message.
+async function quota(batch, db, uid, chatId, messageId) {
+  await new Promise(resolve => setTimeout(resolve, 1100))
+  const ref = doc(db, 'messageUsage', uid)
+  const usage = (await getDoc(ref).catch(() => null))?.data()
+  batch.set(ref, { day: Math.floor(Date.now() / 86400000), count: (usage?.count ?? 0) + 1, last: `${chatId}/${messageId}`, updatedAt: serverTimestamp() })
+}
+
 async function register(db, uid) {
   const profile = { uid, email: `${uid}@gmail.com`, displayName: uid }
   const batch = writeBatch(db)
@@ -105,6 +123,7 @@ async function register(db, uid) {
 async function send(db, senderId, text) {
   const batch = writeBatch(db)
   const messageId = 'ABCDEFGHIJKLMNOPQRST'
+  await quota(batch, db, senderId, 'alice:bob', messageId)
   batch.set(doc(db, 'chats', 'alice:bob', 'messages', messageId), {
     version: 2, senderId, senderDeviceId: senderId[0].repeat(32),
     sealed: text, createdAt: serverTimestamp(),
@@ -207,32 +226,57 @@ test('users can delete their own messages and clear chats only for themselves', 
   await assertSucceeds(deleteDoc(message(alice)))
 })
 
-test('images are stored only with their message and removed only by the sender', async () => {
+test('messages require a quota write and respect the daily limit', async () => {
   const alice = account('alice')
-  const bob = account('bob')
-  const outsider = account('outsider')
-  const id = 'IMAGEIMAGEIMAGE12345'
-  const file = (db) => doc(db, 'chats', 'alice:bob', 'attachments', id)
-  const message = (db) => doc(db, 'chats', 'alice:bob', 'messages', id)
-  const payload = (size) => ({ senderId: 'alice', data: Bytes.fromUint8Array(new Uint8Array(size)), createdAt: serverTimestamp() })
-  const sendImage = (size) => {
+  const id = 'QUOTAQUOTAQUOTA12345'
+  const build = () => {
     const batch = writeBatch(alice)
-    batch.set(message(alice), { version: 2, senderId: 'alice', senderDeviceId: 'a'.repeat(32), sealed: 'abc.def.ghi', createdAt: serverTimestamp() })
-    batch.set(file(alice), payload(size))
+    batch.set(doc(alice, 'chats', 'alice:bob', 'messages', id), { version: 2, senderId: 'alice', senderDeviceId: 'a'.repeat(32), sealed: 'abc.def.ghi', createdAt: serverTimestamp() })
     batch.update(doc(alice, 'chats', 'alice:bob'), { lastMessageAt: serverTimestamp(), lastMessage: { messageId: id, senderId: 'alice' } })
+    return batch
+  }
+  await assertFails(build().commit())
+  await env.withSecurityRulesDisabled(async context => {
+    await setDoc(doc(context.firestore(), 'messageUsage', 'alice'), { day: Math.floor(Date.now() / 86400000), count: 1000, last: 'x', updatedAt: Timestamp.fromMillis(0) })
+  })
+  const over = build()
+  await quota(over, alice, 'alice', 'alice:bob', id)
+  await assertFails(over.commit())
+})
+
+test('upload tickets require a matching quota write; legacy uploads are closed', async () => {
+  const alice = account('alice'), outsider = account('outsider')
+  const id = 'UPLOADUPLOADUPLOAD12'
+  const ticket = db => doc(db, 'chats', 'alice:bob', 'uploads', id)
+  const reserve = (size, counted = size) => {
+    const batch = writeBatch(alice)
+    batch.set(ticket(alice), { senderId: 'alice', size, createdAt: serverTimestamp() })
+    batch.set(doc(alice, 'uploadUsage', 'alice'), { day: Math.floor(Date.now() / 86400000), count: 1, bytes: counted, last: `alice:bob/${id}`, updatedAt: serverTimestamp() })
     return batch.commit()
   }
+  await assertFails(setDoc(ticket(alice), { senderId: 'alice', size: 10, createdAt: serverTimestamp() }))
+  await assertFails(reserve(1000, 1))
+  await assertSucceeds(reserve(1000))
+  await assertFails(getDoc(ticket(outsider)))
+  await assertFails(deleteDoc(ticket(alice)))
+  await assertFails(setDoc(doc(alice, 'chats', 'alice:bob', 'attachments', id), { senderId: 'alice', data: Bytes.fromUint8Array(new Uint8Array(10)), createdAt: serverTimestamp() }))
+})
 
-  await assertFails(setDoc(file(alice), payload(10)))
-  await assertFails(sendImage(700001))
-  await assertSucceeds(sendImage(700000))
-  await assertSucceeds(getDoc(file(bob)))
-  await assertFails(getDoc(file(outsider)))
-  await assertFails(deleteDoc(file(bob)))
-  const removal = writeBatch(alice)
-  removal.delete(message(alice))
-  removal.delete(file(alice))
-  await assertSucceeds(removal.commit())
-  // Deleting a text message also sends a delete for an attachment that does not exist.
-  await assertSucceeds(deleteDoc(doc(alice, 'chats', 'alice:bob', 'attachments', 'NOATTACHMENT12345678')))
+test('presence is visible only to accounts sharing a direct chat', async () => {
+  await assertSucceeds(setDoc(doc(account('alice'), 'presence', 'alice'), { enabled: true, updatedAt: serverTimestamp() }))
+  await assertSucceeds(getDoc(doc(account('bob'), 'presence', 'alice')))
+  await assertFails(getDoc(doc(account('outsider'), 'presence', 'alice')))
+})
+
+test('rapid counter updates and excess upload quotas are rejected', async () => {
+  const alice = account('alice')
+  const day = Math.floor(Date.now() / 86400000)
+  await env.withSecurityRulesDisabled(async context => {
+    const db = context.firestore()
+    await setDoc(doc(db, 'messageUsage', 'alice'), { day, count: 1, last: 'first', updatedAt: Timestamp.fromMillis(Date.now() + 60000) })
+    await setDoc(doc(db, 'uploadUsage', 'alice'), { day, count: 50, bytes: 500 * 1024 * 1024, last: 'first', updatedAt: Timestamp.fromMillis(0) })
+  })
+  await assertFails(updateDoc(doc(alice, 'messageUsage', 'alice'), { count: 2, last: 'second', updatedAt: serverTimestamp() }))
+  await assertFails(updateDoc(doc(alice, 'uploadUsage', 'alice'), { count: 51, bytes: 500 * 1024 * 1024 + 1, last: 'second', updatedAt: serverTimestamp() }))
+  await assertFails(updateDoc(doc(alice, 'uploadUsage', 'alice'), { count: 50, bytes: 1, last: 'second', updatedAt: serverTimestamp() }))
 })

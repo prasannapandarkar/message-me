@@ -33,7 +33,8 @@ Akshay is a separate, text-only assistant powered by Gemini 3.1 Flash-Lite. It r
 3. For Netlify, set `GEMINI_API_KEY` in the site's environment variables with Functions access and redeploy. Set `FIREBASE_PROJECT_ID` if your Firebase project differs from `massage-me-664c8`.
 4. Sign in with Google, select **Akshay** in the sidebar, and send a prompt.
 
-The endpoint verifies Firebase ID tokens and limits request size and output. Its per-instance rate limit is best effort. Configure provider quotas and durable abuse controls before public use. Gemini usage can incur charges on a paid project.
+The endpoint verifies Firebase ID tokens and limits request size and output. Netlify configures a limit of 10 requests
+per minute per IP and domain. Enforcement can take up to 10 seconds. Also set provider quotas and budget alerts before public use. Gemini usage can incur charges on a paid project.
 
 Run the assistant's mocked tests with `node --test test/akshay.test.mjs` from `frontend`.
 
@@ -49,6 +50,24 @@ The credit endpoint requires the updated Firestore rules. After reviewing
 the frontend. Set `FIREBASE_PROJECT_ID` on Netlify to the same project used by
 the frontend. Run credit and API tests from `frontend` with
 `node --test test/akshay.test.mjs test/akshay-credits.test.mjs`.
+
+## Limits and cleanup
+
+The security rules limit each account to one send or edit per second, 1,000
+combined per day, and 50 uploads or 500 MiB per day. Cloud Functions delete attachments of
+deleted messages, delete expired messages and remove abandoned uploads. They need
+the Blaze plan. Copy `firebase/functions/.env.example` to
+`firebase/functions/.env`, set the region, then from `firebase`:
+
+```sh
+npm ci --legacy-peer-deps
+npm --prefix functions install
+npx firebase deploy --only firestore,storage,functions --project YOUR_PROJECT_ID
+gcloud firestore fields ttls list --project YOUR_PROJECT_ID
+```
+
+The last command should show `expiresAt` on `messages` as ACTIVE. Deploy the
+rules and the frontend together: older frontends cannot send under these rules.
 
 ## Test a conversation
 

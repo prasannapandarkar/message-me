@@ -2,7 +2,7 @@
 
 New text messages are encrypted in the sender’s browser. The app uses JOSE general JWE with ECDH-ES+A256KW and A256GCM for each active recipient device, then signs the encrypted envelope with ES256. The signed envelope binds the chat, message, sender and device identifiers. Firestore stores the signed ciphertext and routing metadata. The client verifies the signature and context before displaying decrypted text.
 
-Each browser profile creates non-exportable P-256 private keys in IndexedDB. Public keys are registered in Firestore. Device safety codes are SHA-256 fingerprints of the account ID, device ID and public keys. When a contact has exactly one device on first use, the browser automatically pins its key. This is trust on first use and does not independently verify the person’s identity. Compare the full code with the device owner over a trusted independent channel and mark it verified for stronger assurance. Additional devices require manual verification before sending. A changed pinned key blocks use. Users can revoke their other devices in the panel.
+Each browser profile creates non-exportable P-256 private keys in IndexedDB. Public keys are registered in Firestore. Device safety codes are SHA-256 fingerprints of the account ID, device ID and public keys. No device is trusted automatically. Compare the full code of every device with its owner over a trusted independent channel and mark it verified before sending. A changed pinned key blocks use. Users can revoke their other devices in the panel.
 
 ## Limitations
 

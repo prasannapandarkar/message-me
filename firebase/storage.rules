@@ -11,7 +11,11 @@ service firebase.storage {
       // Storage sees only AES-GCM ciphertext. The filename, MIME type and file key
       // are encrypted inside the message envelope in Firestore.
       allow read: if participant(chatId);
+      // Needs a fresh upload ticket from Firestore, which enforces the daily quota.
       allow create: if participant(chatId)
+        && firestore.get(/databases/(default)/documents/chats/$(chatId)/uploads/$(messageId)).data.senderId == request.auth.uid
+        && firestore.get(/databases/(default)/documents/chats/$(chatId)/uploads/$(messageId)).data.size == request.resource.size
+        && request.time < firestore.get(/databases/(default)/documents/chats/$(chatId)/uploads/$(messageId)).data.createdAt + duration.value(1, 'h')
         && request.resource.size <= 100 * 1024 * 1024 + 16
         && request.resource.contentType == 'application/octet-stream';
       allow update, delete: if false;

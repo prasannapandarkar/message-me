@@ -11,7 +11,6 @@ export default function FileMessage({chatId,messageId,attachment}:{chatId:string
  {type.startsWith('image/') ? <a href={url} download={attachment.name}><img className="message-image" src={url} alt={attachment.name}/></a>
  : type.startsWith('video/') ? <video className="attachment-video" src={url} controls preload="metadata"/>
  : type.startsWith('audio/') ? <audio src={url} controls/>
- : type==='application/pdf' ? <iframe className="attachment-pdf" src={url} title={attachment.name} sandbox=""/>
  : <a href={url} download={attachment.name}>Download {attachment.name}</a>}
  <div className="attachment-caption"><strong>{attachment.name}</strong><span>{(attachment.size/1024/1024).toFixed(2)} MB</span><a href={url} download={attachment.name}>Download</a></div>
  </div>

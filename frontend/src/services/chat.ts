@@ -1,13 +1,14 @@
 import type { User } from 'firebase/auth'
 import {
   Bytes, collection, doc, documentId, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, startAfter,
-  setDoc, Timestamp, updateDoc, where, writeBatch, type Unsubscribe,
+  setDoc, Timestamp, where, writeBatch, type Unsubscribe,
 } from 'firebase/firestore'
 import { firestore, firebaseStorage } from './firebase'
 import { getBytes, ref, uploadBytes } from 'firebase/storage'
 import { getDevice, listDevices, localDevice, publicDevice } from './devices'
 import { openMessage, sealMessage } from './sealed'
 import { decryptAttachment, decryptLegacyImage, encryptAttachment, attachmentBody, parseAttachmentBody, parseImageBody, safeType, type AttachmentKey, type ImageKey } from './attachment'
+import { commitWithQuota } from './quota'
 import { decodeContent, encodeContent, type ReplyQuote } from './message-content'
 
 export type Profile = { uid: string; email: string; displayName: string }
@@ -170,7 +171,7 @@ export function watchMessages(chatId: string, uid: string, next: (messages: Chat
           const content = decodeContent(text)
           const attachment = parseAttachmentBody(content.text)
           const image = attachment ? null : parseImageBody(content.text)
-          return { ...base, text: (image || attachment) ? '' : content.text, reply: content.reply, forwarded: content.forwarded, ...(image && { image }), ...(attachment && { attachment }), security: device.verified ? 'verified' : device.trusted ? 'first-use' : 'unverified' }
+          return { ...base, text: (image || attachment) ? '' : content.text, reply: content.reply, forwarded: content.forwarded, ...(image && { image }), ...(attachment && { attachment }), security: device.verified ? 'verified' : 'unverified' }
         } catch {
           return { ...base, text: 'Encrypted message unavailable on this device.', security: 'unavailable' }
         }
@@ -205,7 +206,7 @@ async function sealForChat(chatId: string, messageId: string, uid: string, parti
   if (devicesByUser.some(devices => devices.length === 0)) throw new Error('A participant has no active encryption device yet.')
   const devices = devicesByUser.flat()
   if (!devices.some(device => device.uid === uid && device.id === local.id)) throw new Error('This device is no longer active.')
-  if (devices.some(device => !device.trusted)) throw new Error('Verify new or additional devices in the chat’s security panel before sending.')
+  if (devices.some(device => !device.verified)) throw new Error('Verify new or additional devices in the chat’s security panel before sending.')
   const sealed = await sealMessage(body, { chatId, messageId, senderId: uid, senderDeviceId: local.id }, local.keys, devices)
   if (sealed.length > 100000) throw new Error('The encrypted message exceeds the size limit.')
   return { sealed, senderDeviceId: local.id }
@@ -214,7 +215,9 @@ async function sealForChat(chatId: string, messageId: string, uid: string, parti
 export async function editMessage(chatId: string, uid: string, participants: string[], message: ChatMessage, text: string) {
   if (message.senderId !== uid || message.attachment || message.image || !text.trim() || text.trim().length > 4000) throw new Error('Invalid message edit.')
   const encrypted = await sealForChat(chatId, message.id, uid, participants, encodeContent(text.trim(), message.reply, message.forwarded))
-  await updateDoc(doc(firestore, 'chats', chatId, 'messages', message.id), { ...encrypted, editedAt: serverTimestamp() })
+  await commitWithQuota('messageUsage', uid, `${chatId}/${message.id}`, batch => {
+    batch.update(doc(firestore, 'chats', chatId, 'messages', message.id), { ...encrypted, editedAt: serverTimestamp() })
+  })
 }
 
 export async function sendMessage(chatId: string, uid: string, participants: string[], content: string | { data: Uint8Array<ArrayBuffer>; file: File }, options: { reply?: ReplyQuote; lifetime?: number; forwarded?: boolean } = {}): Promise<void> {
@@ -225,15 +228,19 @@ export async function sendMessage(chatId: string, uid: string, participants: str
   const attachment = typeof content === 'string' ? null : await encryptAttachment(content.data, chatId, message.id, content.file)
   const body = attachment ? encodeContent(attachmentBody(attachment.attachment), undefined, options.forwarded) : encodeContent(text, options.reply, options.forwarded)
   const encrypted = await sealForChat(chatId, message.id, uid, participants, body)
-  const batch = writeBatch(firestore)
-  batch.set(message, { version: 2, senderId: uid, ...encrypted, createdAt: serverTimestamp(),
-    ...(options.lifetime && { expiresAt: Timestamp.fromMillis(Date.now() + options.lifetime * 1000) }) })
   if (attachment) {
+    const size = attachment.data.byteLength
+    await commitWithQuota('uploadUsage', uid, `${chatId}/${message.id}`, batch => {
+      batch.set(doc(chat, 'uploads', message.id), { senderId: uid, size, createdAt: serverTimestamp() })
+    }, size)
     await uploadBytes(ref(firebaseStorage, `chats/${chatId}/attachments/${message.id}`), attachment.data, { contentType: 'application/octet-stream' })
   }
-  batch.update(chat, {
-    lastMessageAt: serverTimestamp(),
-    lastMessage: { messageId: message.id, senderId: uid },
+  await commitWithQuota('messageUsage', uid, `${chatId}/${message.id}`, batch => {
+    batch.set(message, { version: 2, senderId: uid, ...encrypted, createdAt: serverTimestamp(),
+      ...(options.lifetime && { expiresAt: Timestamp.fromMillis(Date.now() + options.lifetime * 1000) }) })
+    batch.update(chat, {
+      lastMessageAt: serverTimestamp(),
+      lastMessage: { messageId: message.id, senderId: uid },
+    })
   })
-  await batch.commit()
 }

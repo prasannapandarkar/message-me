@@ -501,7 +501,7 @@ export default function App() {
         const next = lists.flat()
         setDevices(next)
         setTrustRevision((value) => value + 1)
-        if (next.some((device) => !device.trusted) || lists.some((list) => list.length === 0)) setSecurityOpen(true)
+        if (next.some((device) => !device.verified) || lists.some((list) => list.length === 0)) setSecurityOpen(true)
       }
     }).catch((error: unknown) => { if (active) { setNotice(errorText(error)); setSecurityOpen(true) } })
     return () => { active = false }
@@ -823,20 +823,9 @@ export default function App() {
     if (!window.confirm('Have you compared this entire safety code with the device owner over a trusted channel?')) return
     verifyDevice(device, localPublic.uid)
     setDevices((current) => current.map((item) => item.uid === device.uid && item.id === device.id
-      ? { ...item, verified: true, trusted: true } : item))
+      ? { ...item, verified: true } : item))
     setTrustRevision((value) => value + 1)
-    if (devices.every((item) => item.trusted || (item.uid === device.uid && item.id === device.id))) setSecurityOpen(false)
-    setDeviceRevision((value) => value + 1)
-  }
-
-  function confirmAllDevices() {
-    if (!localPublic) return
-    const pending = devices.filter((device) => !device.verified)
-    if (!window.confirm(`Verify ${pending.length} device(s)? Only continue if you know all of them belong to you or your contact.`)) return
-    pending.forEach((device) => verifyDevice(device, localPublic.uid))
-    setDevices((current) => current.map((device) => ({ ...device, verified: true, trusted: true })))
-    setSecurityOpen(false)
-    setTrustRevision((value) => value + 1)
+    if (devices.every((item) => item.verified || (item.uid === device.uid && item.id === device.id))) setSecurityOpen(false)
     setDeviceRevision((value) => value + 1)
   }
 
@@ -988,18 +977,17 @@ export default function App() {
         </header>
         {securityOpen && <section className="security-panel">
           <h2>Verify device safety codes</h2>
-          <p>First devices are trusted automatically on first use. Compare safety codes independently to verify identity. Additional devices require verification.</p>
+          <p>Before sending, compare each device’s safety code with its owner over a separate trusted channel, such as in person or on a call.</p>
           {devices.length === 0 && <p>Loading device keys. Both people must sign in to Message Me first.</p>}
           {devices.map((device) => <div key={`${device.uid}:${device.id}`} className="device-row">
             <strong>{device.uid === profile?.uid ? 'Your device' : `${profiles[device.uid]?.displayName ?? 'Member'} · device`}{device.id === localPublic?.id ? ' · This browser' : ''}</strong>
             <code>{device.code}</code>
             <div className="device-actions">
-              <span>{device.verified ? 'Verified' : device.trusted ? 'Trusted on first use' : 'Unverified'}</span>
+              <span>{device.verified ? 'Verified' : 'Unverified'}</span>
               {!device.verified && <button className="text-button" onClick={() => confirmDevice(device)}>Mark verified</button>}
               {device.uid === profile?.uid && device.id !== localPublic?.id && <button className="text-button" onClick={() => removeDevice(device)}>Revoke</button>}
             </div>
           </div>)}
-          {devices.some((device) => !device.verified) && <button className="primary-button" onClick={confirmAllDevices}>Verify all</button>}
           <button className="text-button" onClick={() => setDeviceRevision((value) => value + 1)}>Refresh devices</button>
         </section>}
         {pinnedId && (!pinnedMessage?.expiresAt || pinnedMessage.expiresAt.toMillis() > now) && <div className="pinned-banner">

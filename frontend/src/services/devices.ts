@@ -3,8 +3,8 @@ import { firestore } from './firebase'
 import { generateDeviceKeys, safetyCode, type DeviceKeys, type PublicDevice } from './sealed'
 
 type LocalDevice = { uid: string; id: string; keys: DeviceKeys }
-export type DeviceInfo = PublicDevice & { code: string; verified: boolean; trusted: boolean }
-type Pin = { code: string; verified: boolean; trusted?: boolean }
+export type DeviceInfo = PublicDevice & { code: string; verified: boolean }
+type Pin = { code: string; verified: boolean }
 
 function database(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -107,9 +107,8 @@ export async function inspectDevice(device: PublicDevice, current: PublicDevice)
     throw new Error('This browser’s registered public keys have changed.')
   }
   const verified = isCurrent || pin?.verified === true
-  const trusted = verified || pin?.trusted === true
-  if (!pin || (isCurrent && !pin.verified)) localStorage.setItem(key, JSON.stringify({ code, verified, trusted }))
-  return { ...device, code, verified, trusted }
+  if (!pin || (isCurrent && !pin.verified)) localStorage.setItem(key, JSON.stringify({ code, verified }))
+  return { ...device, code, verified }
 }
 
 export async function listDevices(uid: string, current: PublicDevice): Promise<DeviceInfo[]> {
@@ -118,13 +117,6 @@ export async function listDevices(uid: string, current: PublicDevice): Promise<D
   const devices = await Promise.all(result.docs.map((item) => inspectDevice({
     uid, id: item.id, encryptionPublic: item.data().encryptionPublic as string, signingPublic: item.data().signingPublic as string,
   }, current)))
-  const accountPin = `message-me:account-pin:v2:${current.uid}:${uid}`
-  if (devices.length === 1 && !localStorage.getItem(accountPin)) {
-    const first = devices[0]
-    localStorage.setItem(accountPin, first.id)
-    localStorage.setItem(pinKey(first, current.uid), JSON.stringify({ code: first.code, verified: first.verified, trusted: true }))
-    first.trusted = true
-  }
   return devices
 }
 
@@ -136,9 +128,7 @@ export async function getDevice(uid: string, id: string, current: PublicDevice):
 }
 
 export function verifyDevice(device: DeviceInfo, viewerUid: string): void {
-  localStorage.setItem(pinKey(device, viewerUid), JSON.stringify({ code: device.code, verified: true, trusted: true }))
-  const accountPin = `message-me:account-pin:v2:${viewerUid}:${device.uid}`
-  if (!localStorage.getItem(accountPin)) localStorage.setItem(accountPin, device.id)
+  localStorage.setItem(pinKey(device, viewerUid), JSON.stringify({ code: device.code, verified: true }))
 }
 
 export async function revokeDevice(uid: string, id: string): Promise<void> {
